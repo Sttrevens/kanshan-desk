@@ -8,19 +8,44 @@ import {
   type KanshanSession,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import {
+  filterLiveSessions,
+  type ProcessMatchSpec,
+  type ProcessSnapshot,
+  type RuntimeLivenessPolicy,
+} from "../runtime-liveness.ts";
 
 export interface DirectoryWatchRule {
   name: string;
   dir: string;
   /** Optional deep-link template such as "cursor://file/{cwd}" or "mytool://session/{id}" */
   sessionUrlTemplate?: string;
+  /** Optional process/app name to verify runtime liveness before surfacing sessions */
+  processMatch?: string;
+  liveness?: RuntimeLivenessPolicy;
 }
 
 const EXTRA_AGENT_PRESETS: DirectoryWatchRule[] = [
-  { name: "Cursor", dir: path.join(os.homedir(), ".cursor", "projects") },
-  { name: "OpenCode", dir: path.join(os.homedir(), ".local", "share", "opencode", "storage") },
-  { name: "Windsurf", dir: path.join(os.homedir(), ".codeium", "windsurf") },
-  { name: "Gemini CLI", dir: path.join(os.homedir(), ".gemini", "tmp") },
+  {
+    name: "Cursor",
+    dir: path.join(os.homedir(), ".cursor", "projects"),
+    liveness: { kind: "desktop_app", match: { appBundles: ["Cursor"] } },
+  },
+  {
+    name: "OpenCode",
+    dir: path.join(os.homedir(), ".local", "share", "opencode", "storage"),
+    liveness: { kind: "cli", match: { cliBins: ["opencode"] } },
+  },
+  {
+    name: "Windsurf",
+    dir: path.join(os.homedir(), ".codeium", "windsurf"),
+    liveness: { kind: "desktop_app", match: { appBundles: ["Windsurf"] } },
+  },
+  {
+    name: "Gemini CLI",
+    dir: path.join(os.homedir(), ".gemini", "tmp"),
+    liveness: { kind: "cli", match: { cliBins: ["gemini"], scriptMarkers: ["gemini-cli"] } },
+  },
 ];
 
 const IGNORED_FILE_RE = /(auth|token|secret|credential|key|cookie|password|env)/i;
@@ -45,7 +70,12 @@ export function loadCustomWatchRules(argv: string[], homeDir = os.homedir()): Di
   if (fs.existsSync(configPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
-        watchers?: Array<{ name?: string; dir?: string; sessionUrlTemplate?: string }>;
+        watchers?: Array<{
+          name?: string;
+          dir?: string;
+          sessionUrlTemplate?: string;
+          processMatch?: string;
+        }>;
       };
       for (const w of parsed.watchers ?? []) {
         if (typeof w.name === "string" && typeof w.dir === "string" && w.name.trim() && w.dir.trim()) {
@@ -55,6 +85,10 @@ export function loadCustomWatchRules(argv: string[], homeDir = os.homedir()): Di
             sessionUrlTemplate:
               typeof w.sessionUrlTemplate === "string" && w.sessionUrlTemplate.trim()
                 ? w.sessionUrlTemplate.trim()
+                : undefined,
+            processMatch:
+              typeof w.processMatch === "string" && w.processMatch.trim()
+                ? w.processMatch.trim()
                 : undefined,
           });
         }
@@ -105,7 +139,8 @@ export function collectGenericDirectorySessions(
   nowMs: number,
   extraRules: DirectoryWatchRule[] = [],
   includeBuiltinExtras = true,
-  activeWindowMs = 6 * 60 * 60_000,
+  activeWindowMs = 10 * 60_000,
+  snapshot: ProcessSnapshot | null = null,
 ): KanshanSession[] {
   const rules = [...extraRules, ...(includeBuiltinExtras ? EXTRA_AGENT_PRESETS : [])];
   const sessions: KanshanSession[] = [];
@@ -116,10 +151,24 @@ export function collectGenericDirectorySessions(
     if (seenDirs.has(resolved) || !fs.existsSync(resolved)) continue;
     seenDirs.add(resolved);
 
+    const policy: RuntimeLivenessPolicy =
+      rule.liveness ??
+      (rule.processMatch
+        ? {
+            kind: "cli",
+            match: { customMatch: rule.processMatch } satisfies ProcessMatchSpec,
+            activeWindowMs: 30 * 60_000,
+          }
+        : { kind: "log_only", activeWindowMs });
+
+    if (snapshot && policy.kind !== "log_only" && !snapshot.isRuntimeAlive(policy.match)) {
+      continue;
+    }
+
     const latest = findLatestSessionFile(resolved, 2);
     if (!latest) continue;
     const ageMs = nowMs - latest.mtimeMs;
-    if (ageMs > activeWindowMs) continue;
+    if (policy.kind === "log_only" && ageMs > activeWindowMs) continue;
 
     const parentName = sanitizeProjectName(path.dirname(latest.filePath));
     const baseRaw = path.basename(latest.filePath, path.extname(latest.filePath));
@@ -146,7 +195,7 @@ export function collectGenericDirectorySessions(
       appLabel: rule.name,
     });
 
-    sessions.push({
+    const candidate: KanshanSession = {
       sessionId,
       source: "mcp-custom",
       sessionTitle: safeTitle,
@@ -169,7 +218,9 @@ export function collectGenericDirectorySessions(
         },
       ],
       localHints,
-    });
+    };
+    const kept = filterLiveSessions([candidate], policy, snapshot, nowMs);
+    sessions.push(...kept);
   }
 
   return sessions;

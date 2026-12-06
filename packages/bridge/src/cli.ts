@@ -9,7 +9,8 @@ import {
 } from "./adapters/generic-dir.ts";
 import { collectKStationSessions } from "./adapters/kstation.ts";
 import { collectPiDurableSessions } from "./adapters/pi.ts";
-import { startLocalActionServer } from "./local-actions.ts";
+import { clearLocalTargets, startLocalActionServer } from "./local-actions.ts";
+import { captureProcessSnapshot } from "./runtime-liveness.ts";
 
 export async function collectAllLocalSessions(
   customWatchers: DirectoryWatchRule[] = [],
@@ -18,13 +19,15 @@ export async function collectAllLocalSessions(
   sources: AgentSource[];
 }> {
   const now = Date.now();
+  clearLocalTargets();
+  const snapshot = captureProcessSnapshot();
   const [ks, cc, cx, agy, pi, generic] = await Promise.all([
-    Promise.resolve(collectKStationSessions(now)),
-    Promise.resolve(collectClaudeCodeSessions(now, 2)),
-    Promise.resolve(collectCodexSessions(now, 2)),
-    Promise.resolve(collectAntigravitySessions(now, 2)),
-    collectPiDurableSessions(now, 2),
-    Promise.resolve(collectGenericDirectorySessions(now, customWatchers)),
+    Promise.resolve(collectKStationSessions(now, snapshot)),
+    Promise.resolve(collectClaudeCodeSessions(now, 2, snapshot)),
+    Promise.resolve(collectCodexSessions(now, 2, snapshot)),
+    Promise.resolve(collectAntigravitySessions(now, 2, snapshot)),
+    collectPiDurableSessions(now, 2, 15 * 60_000, snapshot),
+    Promise.resolve(collectGenericDirectorySessions(now, customWatchers, true, 10 * 60_000, snapshot)),
   ]);
 
   // Prioritize K-Station first, then sort active sessions before idle ones

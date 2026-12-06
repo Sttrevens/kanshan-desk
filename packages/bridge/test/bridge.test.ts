@@ -21,7 +21,8 @@ import {
   registerLocalTarget,
   startLocalActionServer,
 } from "../src/local-actions.ts";
-import { sanitizeProjectName } from "../../shared/src/index.ts";
+import { createProcessSnapshot, filterLiveSessions } from "../src/runtime-liveness.ts";
+import { sanitizeProjectName, type KanshanSession } from "../../shared/src/index.ts";
 
 const UUID = "cbb3555c-3542-4edc-8c2d-93371efea824";
 
@@ -438,5 +439,126 @@ describe("local loopback action server", () => {
     assert.equal(rejectResp.status, 400);
     const rejectBody = (await rejectResp.json()) as { ok: boolean; message: string };
     assert.equal(rejectBody.ok, false);
+  });
+});
+
+describe("unified runtime process liveness gate", () => {
+  const makeSession = (id: string, updatedAt: number): KanshanSession => ({
+    sessionId: id,
+    source: "claude-code",
+    sessionTitle: "test",
+    projectName: "demo",
+    state: "working",
+    summary: "working",
+    tokensUsed: 100,
+    completedTasks: 0,
+    rescuedErrors: 0,
+    deskIndex: 0,
+    startedAt: updatedAt - 60_000,
+    updatedAt,
+  });
+
+  it("never false-matches python/tunnel helpers and drops exited CLI ghosts even if log is 1 min old", () => {
+    const now = Date.now();
+    const snap = createProcessSnapshot([
+      "3986 ?? /Users/alice/.local/bin/python3 /Users/alice/.local/share/claude-kimi-adapter/adapter.py --config /tmp/c.json",
+      "3956 ?? /opt/homebrew/Cellar/cloudflared/bin/cloudflared tunnel --config /Users/alice/.cloudflared/pi-team-gate.yml",
+      "1006 ?? /Applications/Antigravity.app/Contents/MacOS/Antigravity",
+      "1007 ?? /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper",
+    ]);
+
+    assert.equal(snap.isAppRunning("Antigravity"), true);
+    assert.equal(snap.isAppRunning("Claude"), false);
+    assert.equal(
+      snap.isRuntimeAlive({ appBundles: ["Claude"], cliBins: ["claude"], scriptMarkers: ["claude-code"] }),
+      false,
+    );
+    assert.equal(
+      snap.isRuntimeAlive({ cliBins: ["pi"], scriptMarkers: ["pi-coding-agent"] }),
+      false,
+    );
+
+    const recentGhost = [makeSession("cc:recent", now - 60_000)];
+    const keptWhenExited = filterLiveSessions(
+      recentGhost,
+      { kind: "cli", match: { appBundles: ["Claude"], cliBins: ["claude"], scriptMarkers: ["claude-code"] } },
+      snap,
+      now,
+    );
+    assert.equal(keptWhenExited.length, 0);
+
+    const runningSnap = createProcessSnapshot([
+      "5555 ttys001 /Users/alice/.local/bin/claude --resume abc",
+    ]);
+    const keptWhenRunning = filterLiveSessions(
+      recentGhost,
+      { kind: "cli", match: { appBundles: ["Claude"], cliBins: ["claude"], scriptMarkers: ["claude-code"] } },
+      runningSnap,
+      now,
+    );
+    assert.equal(keptWhenRunning.length, 1);
+  });
+
+  it("keeps 1 standby session for an open desktop app and drops all when the app quits", () => {
+    const now = Date.now();
+    const twoOldSessions = [
+      makeSession("desk:older", now - 5 * 3600_000),
+      makeSession("desk:newer", now - 3 * 3600_000),
+    ];
+    const openSnap = createProcessSnapshot([
+      "1006 ?? /Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+    ]);
+    const standby = filterLiveSessions(
+      twoOldSessions,
+      { kind: "desktop_app", match: { appBundles: ["ChatGPT", "Codex"] } },
+      openSnap,
+      now,
+    );
+    assert.equal(standby.length, 1);
+    assert.equal(standby[0].sessionId, "desk:newer");
+    assert.equal(standby[0].state, "idle");
+
+    const closedSnap = createProcessSnapshot(["1 ?? /sbin/launchd"]);
+    const afterQuit = filterLiveSessions(
+      twoOldSessions,
+      { kind: "desktop_app", match: { appBundles: ["ChatGPT", "Codex"] } },
+      closedSnap,
+      now,
+    );
+    assert.equal(afterQuit.length, 0);
+  });
+
+  it("applies processMatch from .kanshan-bridge.json to arbitrary third-party tools", () => {
+    const cfgHome = makeTempDir("kanshan-liveness-custom-");
+    const logsDir = path.join(cfgHome, "logs");
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.writeFileSync(path.join(logsDir, "run-1.jsonl"), '{"ok":true}\n');
+    fs.writeFileSync(
+      path.join(cfgHome, ".kanshan-bridge.json"),
+      JSON.stringify({
+        watchers: [
+          {
+            name: "ThirdPartyAgent",
+            dir: logsDir,
+            processMatch: "thirdparty-agent",
+          },
+        ],
+      }),
+    );
+    try {
+      const rules = loadCustomWatchRules([], cfgHome);
+      const deadSnap = createProcessSnapshot(["1 ?? /sbin/launchd"]);
+      assert.equal(
+        collectGenericDirectorySessions(Date.now(), rules, false, 10 * 60_000, deadSnap).length,
+        0,
+      );
+      const liveSnap = createProcessSnapshot(["9001 ttys002 /usr/local/bin/thirdparty-agent --watch"]);
+      assert.equal(
+        collectGenericDirectorySessions(Date.now(), rules, false, 10 * 60_000, liveSnap).length,
+        1,
+      );
+    } finally {
+      fs.rmSync(cfgHome, { recursive: true, force: true });
+    }
   });
 });

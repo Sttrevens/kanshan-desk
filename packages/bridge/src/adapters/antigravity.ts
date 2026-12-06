@@ -7,8 +7,21 @@ import {
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
 
-export function collectAntigravitySessions(now = Date.now(), limit = 2): KanshanSession[] {
+const ANTIGRAVITY_LIVENESS_POLICY = {
+  kind: "desktop_app" as const,
+  match: { appBundles: ["Antigravity"] },
+};
+
+export function collectAntigravitySessions(
+  now = Date.now(),
+  limit = 2,
+  snapshot: ProcessSnapshot | null = null,
+): KanshanSession[] {
+  if (snapshot && !snapshot.isRuntimeAlive(ANTIGRAVITY_LIVENESS_POLICY.match)) {
+    return [];
+  }
   const brainDir = path.join(os.homedir(), ".gemini", "antigravity", "brain");
   if (!fs.existsSync(brainDir)) return [];
 
@@ -150,5 +163,5 @@ export function collectAntigravitySessions(now = Date.now(), limit = 2): Kanshan
     }
   }
 
-  return out;
+  return filterLiveSessions(out, ANTIGRAVITY_LIVENESS_POLICY, snapshot, now).slice(0, limit);
 }

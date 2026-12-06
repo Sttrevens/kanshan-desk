@@ -10,6 +10,20 @@ import {
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
+
+const CODEX_DESKTOP_POLICY = {
+  kind: "desktop_app" as const,
+  match: { appBundles: ["ChatGPT", "Codex"] },
+};
+
+const CODEX_CLI_POLICY = {
+  kind: "cli" as const,
+  match: {
+    cliBins: ["codex"],
+    excludeArgs: /ChatGPT\.app|app-server|codex-code-mode-host/i,
+  },
+};
 
 function extractCodexSteps(rolloutPath: string | undefined, fallbackTs: number): {
   steps: SessionTraceStep[];
@@ -90,7 +104,15 @@ function extractCodexSteps(rolloutPath: string | undefined, fallbackTs: number):
   return { steps: steps.slice(-7), lastSummary, hasError };
 }
 
-export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSession[] {
+export function collectCodexSessions(
+  now = Date.now(),
+  limit = 2,
+  snapshot: ProcessSnapshot | null = null,
+): KanshanSession[] {
+  const desktopAlive = !snapshot || snapshot.isRuntimeAlive(CODEX_DESKTOP_POLICY.match);
+  const cliAlive = !snapshot || snapshot.isRuntimeAlive(CODEX_CLI_POLICY.match);
+  if (!desktopAlive && !cliAlive) return [];
+
   const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
   const dbPath = path.join(codexHome, "state_5.sqlite");
   if (!fs.existsSync(dbPath)) return [];
@@ -130,7 +152,7 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
          ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC
          LIMIT ?`,
       )
-      .all(limit) as Array<{
+      .all(Math.max(limit * 3, 6)) as Array<{
       id: string;
       title?: string;
       cwd?: string;
@@ -146,7 +168,11 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
       source?: string;
     }>;
 
-    return rows.map((row, idx) => {
+    const desktopSessions: KanshanSession[] = [];
+    const cliSessions: KanshanSession[] = [];
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
       const updatedAt = Number(row.updated_at_ms) || now;
       const ageMs = now - updatedAt;
       const projectName = sanitizeProjectName(row.cwd || "codex-workspace");
@@ -154,6 +180,15 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
       const sessionTitle =
         !rawTitle || isOpaqueId(rawTitle) ? `${projectName} 会话` : redactText(rawTitle, 36);
       const sessionId = `codex:${String(row.id).slice(0, 24)}`;
+
+      const rawId = String(row.id).trim();
+      const src = String(row.source || "").toLowerCase();
+      const orig = String(row.originator || "").toLowerCase();
+      const isCliOrExec = src === "cli" || src === "exec" || orig === "codex_exec" || orig === "codex_cli_rs";
+      const isDesktopOrigin = !isCliOrExec && (orig.includes("desktop") || src === "vscode");
+
+      if (isDesktopOrigin && !desktopAlive) continue;
+      if (!isDesktopOrigin && !cliAlive) continue;
 
       const rollout = extractCodexSteps(row.rollout_path || undefined, updatedAt);
       let state: KanshanSession["state"] =
@@ -164,11 +199,6 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
         ? redactText(String(row.first_user_message), 110)
         : sessionTitle;
 
-      const rawId = String(row.id).trim();
-      const src = String(row.source || "").toLowerCase();
-      const orig = String(row.originator || "").toLowerCase();
-      const isCliOrExec = src === "cli" || src === "exec" || orig === "codex_exec" || orig === "codex_cli_rs";
-      const isDesktopOrigin = !isCliOrExec && (orig.includes("desktop") || src === "vscode");
       const localHints = registerLocalTarget({
         sessionId,
         source: "codex",
@@ -193,7 +223,7 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
               },
             ];
 
-      return {
+      const session: KanshanSession = {
         sessionId,
         source: "codex",
         sessionTitle,
@@ -219,7 +249,15 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
         localHints,
         isDemo: false,
       };
-    });
+      if (isDesktopOrigin) desktopSessions.push(session);
+      else cliSessions.push(session);
+    }
+
+    const liveDesktop = filterLiveSessions(desktopSessions, CODEX_DESKTOP_POLICY, snapshot, now);
+    const liveCli = filterLiveSessions(cliSessions, CODEX_CLI_POLICY, snapshot, now);
+    return [...liveDesktop, ...liveCli]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, limit);
   } catch {
     return [];
   } finally {

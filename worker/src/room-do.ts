@@ -380,7 +380,8 @@ export class OfficeRoom {
         deskIndex: i % 5,
       }));
 
-      if (merged.length > 0) {
+      const hasRealSessions = this.room!.sessions.some((s) => !s.isDemo);
+      if (merged.length > 0 || this.room!.roomId !== "public-demo" || hasRealSessions) {
         this.room!.sessions = merged;
       }
       this.room!.bridgeConnectedAt = Date.now();

@@ -9,6 +9,12 @@ import {
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
+
+const KSTATION_LIVENESS_POLICY = {
+  kind: "desktop_app" as const,
+  match: { appBundles: ["看山工作台"] },
+};
 
 function findRecentFiles(rootDir: string, exts: string[], maxDepth = 4, limit = 16): string[] {
   const results: Array<{ file: string; mtime: number }> = [];
@@ -54,7 +60,13 @@ function findRecentFiles(rootDir: string, exts: string[], maxDepth = 4, limit = 
  * Native adapter for Zhihu 看山工作台 (K-Station / raccoon-enterprise-zhihu / box-agent-kanshan).
  * Reads sanitized session activity from local K-Station workspace/log directories without touching auth.json.
  */
-export function collectKStationSessions(now = Date.now()): KanshanSession[] {
+export function collectKStationSessions(
+  now = Date.now(),
+  snapshot: ProcessSnapshot | null = null,
+): KanshanSession[] {
+  if (snapshot && !snapshot.isRuntimeAlive(KSTATION_LIVENESS_POLICY.match)) {
+    return [];
+  }
   const home = os.homedir();
   const roots = [
     process.env.KSTATION_HOME,
@@ -243,5 +255,5 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
     }
   }
 
-  return sessions.slice(0, 3);
+  return filterLiveSessions(sessions, KSTATION_LIVENESS_POLICY, snapshot, now).slice(0, 3);
 }

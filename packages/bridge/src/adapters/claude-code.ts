@@ -9,8 +9,25 @@ import {
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
 
-export function collectClaudeCodeSessions(now = Date.now(), limit = 2): KanshanSession[] {
+const CLAUDE_LIVENESS_POLICY = {
+  kind: "cli" as const,
+  match: {
+    appBundles: ["Claude"],
+    cliBins: ["claude"],
+    scriptMarkers: ["claude-code"],
+  },
+};
+
+export function collectClaudeCodeSessions(
+  now = Date.now(),
+  limit = 2,
+  snapshot: ProcessSnapshot | null = null,
+): KanshanSession[] {
+  if (snapshot && !snapshot.isRuntimeAlive(CLAUDE_LIVENESS_POLICY.match)) {
+    return [];
+  }
   const projectsDir = path.join(os.homedir(), ".claude", "projects");
   if (!fs.existsSync(projectsDir)) return [];
 
@@ -201,5 +218,5 @@ export function collectClaudeCodeSessions(now = Date.now(), limit = 2): KanshanS
     }
   }
 
-  return out;
+  return filterLiveSessions(out, CLAUDE_LIVENESS_POLICY, snapshot, now).slice(0, limit);
 }

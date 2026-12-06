@@ -9,6 +9,12 @@ import {
 } from "../../../shared/src/index.ts";
 import { listDurableJobs } from "../durable-runner.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import type { ProcessSnapshot } from "../runtime-liveness.ts";
+
+const PI_CLI_MATCH = {
+  cliBins: ["pi"],
+  scriptMarkers: ["pi-coding-agent", "@mariozechner/pi"],
+};
 
 async function fetchPiWorkbenchStatus(baseUrl: string): Promise<{ online: boolean; runningIds: Set<string> }> {
   try {
@@ -29,6 +35,7 @@ export async function collectPiDurableSessions(
   now = Date.now(),
   limit = 2,
   maxIdleAgeMs = 15 * 60_000,
+  snapshot: ProcessSnapshot | null = null,
 ): Promise<KanshanSession[]> {
   const out: KanshanSession[] = [];
 
@@ -63,6 +70,8 @@ export async function collectPiDurableSessions(
   // 2. Local Pi Agent / 4D Games Work sessions (only active/online sessions — never ghost offline ones!)
   const piWebUrl = process.env.PI_WORKBENCH_URL || "http://127.0.0.1:30141";
   const { online: piWebOnline, runningIds } = await fetchPiWorkbenchStatus(piWebUrl);
+  const piCliRunning = !snapshot || snapshot.isRuntimeAlive(PI_CLI_MATCH);
+  if (!piWebOnline && !piCliRunning) return out.slice(0, limit);
   const piRoot = path.join(os.homedir(), ".pi", "agent", "sessions");
   if (!fs.existsSync(piRoot)) return out.slice(0, limit);
 
@@ -96,8 +105,8 @@ export async function collectPiDurableSessions(
       const sid = path.basename(c.file, ".jsonl");
       const isRunning = runningIds.has(sid);
       const isFresh = now - c.mtime <= maxIdleAgeMs;
-      // Skip stale exited Pi CLI logs when Pi Workbench is offline
-      if (!isRunning && !isFresh) continue;
+      // Only include a Pi session if Workbench reports it running OR a live `pi` CLI process is running with recent activity
+      if (!isRunning && !(piCliRunning && isFresh)) continue;
       const lines = fs.readFileSync(c.file, "utf8").split(/\r?\n/).filter(Boolean).slice(-40);
       let cwd = path.basename(path.dirname(c.file));
       let rawCwd: string | undefined;
