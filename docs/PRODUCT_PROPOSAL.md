@@ -60,7 +60,7 @@ OfficeRoom Durable Object: 每房间一实例，事件归约 + 状态持久化
 /api/mcp: JSON-RPC，MCP 工具直连
       ^
       | JSON-RPC
-本机 MCP stdio Server（6 个工具）
+本机 MCP stdio Server（7 个工具）
 前端 React 19 + Canvas，作为 Worker 静态资产分发
 ```
 
