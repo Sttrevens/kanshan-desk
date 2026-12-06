@@ -5,8 +5,10 @@ import {
   redactText,
   sanitizeProjectName,
   type KanshanSession,
+  type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { listDurableJobs } from "../durable-runner.ts";
+import { registerLocalTarget } from "../local-actions.ts";
 
 async function fetchPiRunningIds(baseUrl: string): Promise<Set<string>> {
   try {
@@ -88,18 +90,69 @@ export async function collectPiDurableSessions(now = Date.now(), limit = 2): Pro
       const sid = path.basename(c.file, ".jsonl");
       const lines = fs.readFileSync(c.file, "utf8").split(/\r?\n/).filter(Boolean).slice(-40);
       let cwd = path.basename(path.dirname(c.file));
+      let rawCwd: string | undefined;
       let model = "pi-durable";
       let tokens = 0;
+      let currentTask: string | undefined;
+      let lastSummary: string | undefined;
+      const steps: SessionTraceStep[] = [];
 
-      for (const line of lines) {
+      for (let i = 0; i < lines.length; i++) {
         try {
-          const obj = JSON.parse(line) as Record<string, unknown>;
-          if (typeof obj.cwd === "string") cwd = obj.cwd;
+          const obj = JSON.parse(lines[i]) as Record<string, unknown>;
+          const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) || c.mtime : c.mtime;
+          if (typeof obj.cwd === "string") {
+            cwd = obj.cwd;
+            rawCwd = obj.cwd;
+          }
           if (typeof obj.modelId === "string") model = redactText(obj.modelId, 32);
           const msg = obj.message as Record<string, unknown> | undefined;
           const usage = (msg?.usage ?? obj.usage) as Record<string, number> | undefined;
           if (usage) {
             tokens += (usage.input || usage.input_tokens || 0) + (usage.output || usage.output_tokens || 0);
+          }
+          if (msg && typeof msg.role === "string") {
+            const role = msg.role;
+            const content = msg.content;
+            const textStr =
+              typeof content === "string"
+                ? content
+                : Array.isArray(content)
+                  ? content
+                      .map((b: unknown) =>
+                        b && typeof b === "object"
+                          ? String(
+                              (b as Record<string, unknown>).text ||
+                                (b as Record<string, unknown>).name ||
+                                "",
+                            )
+                          : "",
+                      )
+                      .filter(Boolean)
+                      .join(" ")
+                  : "";
+            if (textStr.trim()) {
+              const clean = redactText(textStr, 100);
+              if (role === "user") currentTask = clean;
+              if (role === "assistant") lastSummary = clean;
+              steps.push({
+                id: `pi-${i}`,
+                timestamp: ts,
+                kind:
+                  role === "user"
+                    ? "user"
+                    : role === "toolResult"
+                      ? "tool"
+                      : "assistant",
+                label:
+                  role === "user"
+                    ? "指令"
+                    : role === "toolResult"
+                      ? redactText(String(msg.toolName || "tool"), 18)
+                      : "回复",
+                detail: clean,
+              });
+            }
           }
         } catch {
           // ignore
@@ -107,15 +160,26 @@ export async function collectPiDurableSessions(now = Date.now(), limit = 2): Pro
       }
 
       const isLive = runningIds.has(sid) || now - c.mtime < 45_000;
+      const sessionId = `pi:${sid.slice(0, 24)}`;
+      const localHints = registerLocalTarget({
+        sessionId,
+        source: "pi-durable",
+        cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
+        openUrl: piWebUrl,
+        appLabel: "Pi 工作台",
+      });
       out.push({
-        sessionId: `pi:${sid.slice(0, 24)}`,
+        sessionId,
         source: "pi-durable",
         sessionTitle: `${sanitizeProjectName(cwd)} 会话`,
         projectName: sanitizeProjectName(cwd),
+        currentTask,
         state: isLive ? "working" : "idle",
-        summary: isLive
-          ? "Pi Durable 持久化会话正在运行"
-          : "Pi Durable 会话已落盘，随时可恢复",
+        summary:
+          lastSummary ||
+          (isLive
+            ? "Pi Durable 持久化会话正在运行"
+            : "Pi Durable 会话已落盘，随时可恢复"),
         tokensUsed: Math.max(tokens, lines.length * 320),
         completedTasks: isLive ? 0 : 1,
         rescuedErrors: 0,
@@ -123,6 +187,8 @@ export async function collectPiDurableSessions(now = Date.now(), limit = 2): Pro
         deskIndex: out.length,
         startedAt: c.mtime - 300_000,
         updatedAt: c.mtime,
+        recentSteps: steps.slice(-7),
+        localHints,
         isDemo: false,
       });
     } catch {

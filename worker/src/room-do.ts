@@ -23,8 +23,10 @@ function createSeedState(roomId: string): OfficeRoomState {
       source: "kstation",
       sessionTitle: "重构知乎热榜大屏组件",
       projectName: "kanshan-desk",
+      gitBranch: "main",
+      currentTask: "把墙面热榜改成知乎原生视觉风格并支持收藏与关注频道切换",
       state: "working",
-      summary: "在看山工作台里联调热榜实时刷新与直答卡片",
+      summary: "在知乎看山工作台里联调热榜实时刷新与直答卡片",
       tokensUsed: 54800,
       completedTasks: 3,
       rescuedErrors: 1,
@@ -32,6 +34,12 @@ function createSeedState(roomId: string): OfficeRoomState {
       deskIndex: 0,
       startedAt: now - 19 * 60_000,
       updatedAt: now - 3_000,
+      recentSteps: [
+        { id: "d1-1", timestamp: now - 14 * 60_000, kind: "user", label: "指令", detail: "把墙面热榜改成知乎原生风格，支持热榜/收藏/关注三频道" },
+        { id: "d1-2", timestamp: now - 9 * 60_000, kind: "tool", label: "edit_file", detail: "更新 WallScreen.tsx 单行下划线 Tab 与知乎排名配色" },
+        { id: "d1-3", timestamp: now - 4 * 60_000, kind: "tool", label: "run_command", detail: "npm test — 71 项共享层、桥接与 OAuth 单测通过" },
+        { id: "d1-4", timestamp: now - 12_000, kind: "assistant", label: "进展", detail: "已完成 Cloudflare 部署并复验 1440×900 实景渲染" },
+      ],
       isDemo: true,
     },
     {
@@ -39,6 +47,8 @@ function createSeedState(roomId: string): OfficeRoomState {
       source: "claude-code",
       sessionTitle: "校验 MCP 结构化主题包",
       projectName: "theme-engine",
+      gitBranch: "feat/mcp-theme",
+      currentTask: "补充 upload_theme_backdrop 边界校验与 4 步工作流单测",
       state: "tool",
       summary: "运行单元测试验证主题 JSON 坐标与配色边界",
       tokensUsed: 38200,
@@ -48,6 +58,11 @@ function createSeedState(roomId: string): OfficeRoomState {
       deskIndex: 1,
       startedAt: now - 14 * 60_000,
       updatedAt: now - 4_000,
+      recentSteps: [
+        { id: "d2-1", timestamp: now - 11 * 60_000, kind: "user", label: "指令", detail: "校验 MCP 7 个工具的坐标边界和 450KB 底图体积上限" },
+        { id: "d2-2", timestamp: now - 6 * 60_000, kind: "tool", label: "Edit", detail: "packages/mcp/src/handler.ts 接入 upload_theme_backdrop" },
+        { id: "d2-3", timestamp: now - 25_000, kind: "tool", label: "Bash", detail: "node --test packages/mcp/test/mcp.test.ts（14/14 通过）" },
+      ],
       isDemo: true,
     },
     {
@@ -55,6 +70,8 @@ function createSeedState(roomId: string): OfficeRoomState {
       source: "codex",
       sessionTitle: "编写跨 Agent 增量采集器",
       projectName: "local-bridge",
+      gitBranch: "feat/local-jump",
+      currentTask: "解析本地 JSONL 轨迹并暴露 127.0.0.1 跳转与终端恢复接口",
       state: "thinking",
       summary: "梳理脱敏规则，确保本地路径与密钥不离机",
       tokensUsed: 29400,
@@ -64,6 +81,11 @@ function createSeedState(roomId: string): OfficeRoomState {
       deskIndex: 2,
       startedAt: now - 10 * 60_000,
       updatedAt: now - 2_000,
+      recentSteps: [
+        { id: "d3-1", timestamp: now - 8 * 60_000, kind: "user", label: "指令", detail: "增加通用 --watch 目录监听，跳过 auth 与密钥文件" },
+        { id: "d3-2", timestamp: now - 3 * 60_000, kind: "tool", label: "apply_patch", detail: "新增 packages/bridge/src/adapters/generic-dir.ts" },
+        { id: "d3-3", timestamp: now - 18_000, kind: "assistant", label: "推演", detail: "核对本机路径隔离，仅在 loopback 保留原始 cwd" },
+      ],
       isDemo: true,
     },
     {
@@ -71,6 +93,8 @@ function createSeedState(roomId: string): OfficeRoomState {
       source: "antigravity",
       sessionTitle: "梳理今日知乎热榜洞察",
       projectName: "daily-digest",
+      gitBranch: "main",
+      currentTask: "结合知乎直答梳理今日热榜中的 AI 开发讨论",
       state: "working",
       summary: "对照知乎热榜提炼 3 条技术讨论要点",
       tokensUsed: 21900,
@@ -80,6 +104,10 @@ function createSeedState(roomId: string): OfficeRoomState {
       deskIndex: 3,
       startedAt: now - 7 * 60_000,
       updatedAt: now - 5_000,
+      recentSteps: [
+        { id: "d4-1", timestamp: now - 6 * 60_000, kind: "user", label: "指令", detail: "拉取热榜前 12 条并筛选开发与 AI 工具话题" },
+        { id: "d4-2", timestamp: now - 2 * 60_000, kind: "tool", label: "zhida_ask", detail: "调用 zhida-fast-1p5 汇总 4 篇知乎高赞讨论" },
+      ],
       isDemo: true,
     },
     {
@@ -87,6 +115,8 @@ function createSeedState(roomId: string): OfficeRoomState {
       source: "pi-durable",
       sessionTitle: "持久化后台调研进程",
       projectName: "pi-durable-runner",
+      gitBranch: "main",
+      currentTask: "维护崩溃可恢复的 SQLite WAL 后台任务账本",
       state: "idle",
       summary: "上一轮后台研究已落盘，正在茶水间休整",
       tokensUsed: 19600,
@@ -96,6 +126,10 @@ function createSeedState(roomId: string): OfficeRoomState {
       deskIndex: 4,
       startedAt: now - 25 * 60_000,
       updatedAt: now - 30_000,
+      recentSteps: [
+        { id: "d5-1", timestamp: now - 22 * 60_000, kind: "user", label: "指令", detail: "落盘长跑后台研究任务并验证 WAL 恢复契约" },
+        { id: "d5-2", timestamp: now - 4 * 60_000, kind: "assistant", label: "完成", detail: "已完成 2 轮检查点提交，等待下一次调度" },
+      ],
       isDemo: true,
     },
   ];
@@ -281,6 +315,8 @@ export class OfficeRoom {
         source: s.source,
         sessionTitle: redactText(s.sessionTitle || "本地会话", 44),
         projectName: sanitizeProjectName(s.projectName || "workspace"),
+        gitBranch: s.gitBranch ? redactText(s.gitBranch, 40) : undefined,
+        currentTask: s.currentTask ? redactText(s.currentTask, 120) : undefined,
         state: s.state || "idle",
         summary: redactText(s.summary || "监听中", 120),
         tokensUsed: Math.max(0, Number(s.tokensUsed) || 0),
@@ -291,6 +327,32 @@ export class OfficeRoom {
         startedAt: Number(s.startedAt) || Date.now(),
         updatedAt: Number(s.updatedAt) || Date.now(),
         lastErrorHint: s.lastErrorHint ? redactText(s.lastErrorHint, 120) : undefined,
+        recentSteps: Array.isArray(s.recentSteps)
+          ? s.recentSteps.slice(-8).map((st, sIdx) => ({
+              id: redactText(String(st.id || `st-${sIdx}`), 32),
+              timestamp: Number(st.timestamp) || Date.now(),
+              kind:
+                st.kind === "user" ||
+                st.kind === "tool" ||
+                st.kind === "assistant" ||
+                st.kind === "error"
+                  ? st.kind
+                  : "info",
+              label: redactText(String(st.label || "步骤"), 20),
+              detail: redactText(String(st.detail || ""), 120),
+            }))
+          : undefined,
+        localHints:
+          s.localHints && typeof s.localHints === "object"
+            ? {
+                canFocusApp: Boolean(s.localHints.canFocusApp),
+                canOpenFolder: Boolean(s.localHints.canOpenFolder),
+                canResumeTerminal: Boolean(s.localHints.canResumeTerminal),
+                appLabel: s.localHints.appLabel
+                  ? redactText(String(s.localHints.appLabel), 24)
+                  : undefined,
+              }
+            : undefined,
         isDemo: false,
       }));
 

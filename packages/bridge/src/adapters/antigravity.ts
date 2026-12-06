@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { redactText, type KanshanSession } from "../../../shared/src/index.ts";
+import {
+  redactText,
+  type KanshanSession,
+  type SessionTraceStep,
+} from "../../../shared/src/index.ts";
+import { registerLocalTarget } from "../local-actions.ts";
 
 export function collectAntigravitySessions(now = Date.now(), limit = 2): KanshanSession[] {
   const brainDir = path.join(os.homedir(), ".gemini", "antigravity", "brain");
@@ -39,16 +44,54 @@ export function collectAntigravitySessions(now = Date.now(), limit = 2): Kanshan
       let lastType = "";
       let hasToolCalls = false;
       let hasError = false;
+      let currentTask: string | undefined;
+      let lastSummary: string | undefined;
+      const steps: SessionTraceStep[] = [];
 
-      for (const line of lines) {
+      for (let i = 0; i < lines.length; i++) {
         try {
-          const obj = JSON.parse(line) as Record<string, unknown>;
+          const obj = JSON.parse(lines[i]) as Record<string, unknown>;
+          const ts =
+            typeof obj.created_at === "string"
+              ? Date.parse(obj.created_at) || item.mtime
+              : item.mtime;
           tokensUsed +=
             (Number(obj.input_tokens) || 0) + (Number(obj.output_tokens) || 0);
           if (typeof obj.model === "string" && obj.model) model = redactText(obj.model, 32);
-          if (typeof obj.type === "string") lastType = obj.type;
-          if (Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0) hasToolCalls = true;
-          if (String(obj.status || "").toLowerCase().includes("error")) hasError = true;
+          const stepType = String(obj.type || "");
+          if (stepType) lastType = stepType;
+          const content =
+            typeof obj.content === "string"
+              ? obj.content.trim()
+              : obj.content && typeof obj.content === "object"
+                ? JSON.stringify(obj.content)
+                : "";
+
+          if (stepType === "USER_INPUT" && content) {
+            const clean = redactText(content, 100);
+            currentTask = clean;
+            steps.push({ id: `agy-${i}`, timestamp: ts, kind: "user", label: "指令", detail: clean });
+          } else if (Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0) {
+            hasToolCalls = true;
+            const first = obj.tool_calls[0] as Record<string, unknown>;
+            const tName = redactText(String(first?.name || "tool"), 22);
+            const detail = `调用 ${tName}`;
+            steps.push({ id: `agy-${i}`, timestamp: ts, kind: "tool", label: tName, detail });
+            lastSummary = detail;
+          } else if (stepType === "PLANNER_RESPONSE" && content) {
+            const clean = redactText(content, 100);
+            steps.push({ id: `agy-${i}`, timestamp: ts, kind: "assistant", label: "进展", detail: clean });
+            lastSummary = clean;
+          } else if (String(obj.status || "").toLowerCase().includes("error")) {
+            hasError = true;
+            steps.push({
+              id: `agy-${i}`,
+              timestamp: ts,
+              kind: "error",
+              label: "报错",
+              detail: redactText(content || "工具调用返回错误", 100),
+            });
+          }
         } catch {
           // ignore
         }
@@ -60,20 +103,30 @@ export function collectAntigravitySessions(now = Date.now(), limit = 2): Kanshan
       else if (ageMs < 45_000) state = hasToolCalls ? "tool" : "working";
       else if (ageMs < 3 * 60_000) state = "thinking";
 
-      out.push({
-        sessionId: `agy:${item.convId.slice(0, 20)}`,
+      const sessionId = `agy:${item.convId.slice(0, 20)}`;
+      const localHints = registerLocalTarget({
+        sessionId,
         source: "antigravity",
-        sessionTitle: `Antigravity ${item.convId.slice(0, 6)}`,
+        appName: "Antigravity",
+        appLabel: "Antigravity",
+      });
+
+      out.push({
+        sessionId,
+        source: "antigravity",
+        sessionTitle: currentTask ? redactText(currentTask, 28) : `Antigravity ${item.convId.slice(0, 6)}`,
         projectName: "antigravity-agent",
+        currentTask,
         state,
         summary:
-          state === "tool"
+          lastSummary ||
+          (state === "tool"
             ? "Antigravity 正在编排多工具调用"
             : state === "working"
               ? `Antigravity 正在生成执行结果（${lastType || "active"}）`
               : state === "thinking"
                 ? "Antigravity 正在规划下一步"
-                : "Antigravity 最近活跃会话，当前待命",
+                : "Antigravity 最近活跃会话，当前待命"),
         tokensUsed: Math.max(tokensUsed, lines.length * 480),
         completedTasks: state === "idle" ? 1 : 0,
         rescuedErrors: 0,
@@ -81,6 +134,8 @@ export function collectAntigravitySessions(now = Date.now(), limit = 2): Kanshan
         deskIndex: out.length,
         startedAt: item.mtime - 300_000,
         updatedAt: item.mtime,
+        recentSteps: steps.slice(-7),
+        localHints,
         isDemo: false,
       });
     } catch {

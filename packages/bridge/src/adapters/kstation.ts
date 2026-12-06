@@ -6,7 +6,9 @@ import {
   redactText,
   sanitizeProjectName,
   type KanshanSession,
+  type SessionTraceStep,
 } from "../../../shared/src/index.ts";
+import { registerLocalTarget } from "../local-actions.ts";
 
 function findRecentFiles(rootDir: string, exts: string[], maxDepth = 4, limit = 16): string[] {
   const results: Array<{ file: string; mtime: number }> = [];
@@ -81,17 +83,23 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
           .slice(-40);
 
         let tokensUsed = 0;
-        let lastSummary = "看山工作台会话运行中";
+        let lastSummary = "知乎看山工作台会话运行中";
         let state: KanshanSession["state"] = now - stat.mtimeMs < 90_000 ? "working" : "idle";
+        let rawCwd: string | undefined;
+        let currentTask: string | undefined;
         let project = sanitizeProjectName(path.basename(path.dirname(fp)));
         const fileBase = path.basename(fp, ".jsonl");
-        // UUID session filenames are not readable titles; fall back to the project name.
         let title = isOpaqueId(fileBase) ? "" : sanitizeProjectName(fileBase);
+        const steps: SessionTraceStep[] = [];
 
-        for (const line of lines) {
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
           try {
             const obj = JSON.parse(line) as Record<string, unknown>;
-            if (typeof obj.cwd === "string") project = sanitizeProjectName(obj.cwd);
+            if (typeof obj.cwd === "string") {
+              rawCwd = obj.cwd;
+              project = sanitizeProjectName(obj.cwd);
+            }
             if (typeof obj.title === "string" && obj.title.trim() && !isOpaqueId(obj.title.trim())) {
               title = redactText(obj.title, 36);
             }
@@ -100,15 +108,27 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
               tokensUsed += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.total_tokens || 0);
             }
             const t = String(obj.type || obj.role || "");
+            const snippet =
+              typeof obj.content === "string"
+                ? redactText(obj.content, 100)
+                : typeof obj.message === "string"
+                  ? redactText(obj.message, 100)
+                  : "";
             if (t.includes("error")) {
               state = "error";
-              lastSummary = "看山工作台遇到异常，可查知乎参考";
+              lastSummary = snippet || "知乎看山工作台遇到异常，可查知乎参考";
+              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "error", label: "报错", detail: lastSummary });
+            } else if (t.includes("user") && snippet) {
+              currentTask = snippet;
+              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "user", label: "指令", detail: snippet });
             } else if (t.includes("tool")) {
               state = now - stat.mtimeMs < 120_000 ? "tool" : "idle";
-              lastSummary = "正在调用工具处理任务";
+              lastSummary = snippet || "正在调用工具处理任务";
+              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "tool", label: "工具", detail: lastSummary });
             } else if (t.includes("assistant")) {
               state = now - stat.mtimeMs < 120_000 ? "working" : "idle";
-              lastSummary = "正在生成方案与代码修改";
+              lastSummary = snippet || "正在生成方案与代码修改";
+              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "assistant", label: "回复", detail: lastSummary });
             }
           } catch {
             // skip malformed lines
@@ -118,11 +138,19 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
         const sid = `kstation:${path.basename(fp, ".jsonl").slice(0, 28)}`;
         if (seenIds.has(sid)) continue;
         seenIds.add(sid);
+        const localHints = registerLocalTarget({
+          sessionId: sid,
+          source: "kstation",
+          cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
+          appName: "看山工作台",
+          appLabel: "看山工作台",
+        });
         sessions.push({
           sessionId: sid,
           source: "kstation",
-          sessionTitle: title || project || "看山工作台会话",
+          sessionTitle: title || project || "知乎看山工作台会话",
           projectName: project,
+          currentTask: currentTask || title || undefined,
           state,
           summary: redactText(lastSummary, 100),
           tokensUsed: Math.max(tokensUsed, lines.length * 420),
@@ -132,6 +160,8 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
           deskIndex: 0,
           startedAt: stat.birthtimeMs || stat.mtimeMs,
           updatedAt: stat.mtimeMs,
+          recentSteps: steps.slice(-7),
+          localHints,
           isDemo: false,
         });
       } catch {
@@ -168,17 +198,26 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
           path.join(home, ".box-agent-kanshan", "box-agent-runtime", ".provision-incomplete"),
         );
         const hasErr = /\berror\b|\bfailed\b/i.test(tail);
+        const localHints = registerLocalTarget({
+          sessionId: "kstation:desktop-main",
+          source: "kstation",
+          appName: "看山工作台",
+          appLabel: "知乎看山工作台",
+        });
         sessions.push({
           sessionId: "kstation:desktop-main",
           source: "kstation",
-          sessionTitle: "看山工作台桌面会话",
-          projectName: "看山工作台",
+          sessionTitle: "知乎看山工作台桌面会话",
+          projectName: "K-Station",
+          currentTask: provisioning
+            ? "后台准备本地 Python 与 Node 运行时环境"
+            : "Mac 版知乎看山工作台常驻运行中",
           state: provisioning ? "tool" : hasErr ? "error" : recent ? "working" : "idle",
           summary: provisioning
             ? "正在后台准备看山工作台本地 Python 与 Node 运行时"
             : recent
-              ? "已检测到 Mac 版看山工作台在线，可通过 MCP 推送实时任务"
-              : "已检测到 Mac 版看山工作台，等待下一轮对话",
+              ? "已检测到 Mac 版知乎看山工作台在线，可通过 MCP 推送实时任务"
+              : "已检测到 Mac 版知乎看山工作台，等待下一轮对话",
           tokensUsed: 1200,
           completedTasks: 0,
           rescuedErrors: 0,
@@ -186,6 +225,16 @@ export function collectKStationSessions(now = Date.now()): KanshanSession[] {
           deskIndex: 0,
           startedAt: st.birthtimeMs || st.mtimeMs,
           updatedAt: st.mtimeMs,
+          recentSteps: [
+            {
+              id: "ks-desk-1",
+              timestamp: st.mtimeMs,
+              kind: hasErr ? "error" : "info",
+              label: provisioning ? "环境" : "桌面端",
+              detail: redactText(tail.slice(-100) || "桌面客户端日志已更新", 100),
+            },
+          ],
+          localHints,
           isDemo: false,
         });
       } catch {

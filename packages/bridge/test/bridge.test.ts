@@ -15,6 +15,12 @@ import {
   loadCustomWatchRules,
 } from "../src/adapters/generic-dir.ts";
 import { collectKStationSessions } from "../src/adapters/kstation.ts";
+import {
+  clearLocalTargets,
+  getLocalTarget,
+  registerLocalTarget,
+  startLocalActionServer,
+} from "../src/local-actions.ts";
 import { sanitizeProjectName } from "../../shared/src/index.ts";
 
 const UUID = "cbb3555c-3542-4edc-8c2d-93371efea824";
@@ -248,5 +254,43 @@ describe("generic directory watcher adapter", () => {
     assert.equal(sessions[0].source, "mcp-custom");
     assert.match(sessions[0].sessionTitle, /MyCustomAgent/);
     assert.ok(!sessions[0].sessionTitle.includes("auth"));
+  });
+});
+
+describe("local loopback action server", () => {
+  const dir = makeTempDir("kanshan-local-act-");
+  const server = startLocalActionServer(47991);
+  after(() => {
+    clearLocalTargets();
+    server?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps raw cwd local, exposes hints safely, and blocks disallowed origins", async () => {
+    const hints = registerLocalTarget({
+      sessionId: "codex:abc123",
+      source: "codex",
+      cwd: dir,
+      appName: "Terminal",
+      appLabel: "Terminal",
+      resumeCmd: "codex resume abc123",
+    });
+    assert.equal(hints.canOpenFolder, true);
+    assert.equal(hints.canResumeTerminal, true);
+    assert.ok(!JSON.stringify(hints).includes(dir));
+    assert.equal(getLocalTarget("codex:abc123")?.cwd, dir);
+
+    const okResp = await fetch("http://127.0.0.1:47991/health", {
+      headers: { Origin: "https://agentpet.4dgames.space" },
+    });
+    assert.equal(okResp.status, 200);
+    const body = (await okResp.json()) as { ok: boolean; targets: Array<{ sessionId: string }> };
+    assert.equal(body.ok, true);
+    assert.ok(body.targets.some((t) => t.sessionId === "codex:abc123"));
+
+    const evilResp = await fetch("http://127.0.0.1:47991/health", {
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(evilResp.status, 403);
   });
 });

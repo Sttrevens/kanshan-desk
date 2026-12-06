@@ -61,6 +61,7 @@ export function App() {
   });
   const [sideTab, setSideTab] = useState<SideTab>("office");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [inspectorDetailOpen, setInspectorDetailOpen] = useState(false);
   const [taskInput, setTaskInput] = useState("");
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -137,6 +138,7 @@ export function App() {
     const hit = engineRef.current.hitTest(normX, normY, sessions);
     if (hit) {
       setSelectedSessionId(hit.sessionId);
+      setInspectorDetailOpen(true);
       setSideTab("office");
       const lines = activeTheme.pokeLines;
       const line = lines[Math.floor(Math.random() * lines.length)] || activeTheme.copyMap[hit.state];
@@ -161,6 +163,7 @@ export function App() {
     engineRef.current?.showBubble(session.sessionId, "正在查知乎直答与站内讨论");
     setSideTab("office");
     setSelectedSessionId(session.sessionId);
+    setInspectorDetailOpen(true);
     const res = await askZhihu({
       query,
       context: `当前工位会话：${session.sessionTitle}（项目：${session.projectName}，状态：${session.summary}）`,
@@ -184,6 +187,7 @@ export function App() {
     if (res?.room.sessions.length) {
       const newest = res.room.sessions[res.room.sessions.length - 1];
       setSelectedSessionId(newest.sessionId);
+      setInspectorDetailOpen(true);
       engineRef.current?.showBubble(newest.sessionId, `已拆解热榜第 ${item.rank} 条`);
     }
   };
@@ -233,6 +237,7 @@ export function App() {
     const target = sessions.find((s) => s.sessionId === selectedId) ?? sessions[0];
     if (!target) return;
     setSelectedSessionId(target.sessionId);
+    setInspectorDetailOpen(true);
     setSideTab("office");
     const errHint = "Cloudflare Worker 代理知乎 API 出现 CORS 预检失败与时间戳校验错误";
     await sendEvent({
@@ -507,10 +512,15 @@ export function App() {
             <SessionInspector
               sessions={sessions}
               selectedId={selectedId}
+              detailOpen={inspectorDetailOpen}
               theme={activeTheme}
               progression={progression}
               busy={busyAction}
-              onSelect={setSelectedSessionId}
+              onSelect={(id, openDetail) => {
+                setSelectedSessionId(id);
+                if (openDetail) setInspectorDetailOpen(true);
+              }}
+              onCloseDetail={() => setInspectorDetailOpen(false)}
               onFeedCoffee={handleFeedCoffee}
               onPoke={handlePoke}
               onRescue={handleRescue}

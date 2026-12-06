@@ -7,6 +7,7 @@ import {
   sanitizeProjectName,
   type KanshanSession,
 } from "../../../shared/src/index.ts";
+import { registerLocalTarget } from "../local-actions.ts";
 
 export interface DirectoryWatchRule {
   name: string;
@@ -120,9 +121,17 @@ export function collectGenericDirectorySessions(
       ? `${rule.name} 会话`
       : redactText(`${rule.name} ${baseRaw}`, 32);
     const state: KanshanSession["state"] = ageMs < 90_000 ? "working" : ageMs < 10 * 60_000 ? "thinking" : "idle";
+    const sessionId = `custom-${rule.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${baseRaw.slice(0, 12)}`;
+    const localHints = registerLocalTarget({
+      sessionId,
+      source: "mcp-custom",
+      cwd: path.dirname(latest.filePath),
+      appName: rule.name === "Cursor" ? "Cursor" : undefined,
+      appLabel: rule.name,
+    });
 
     sessions.push({
-      sessionId: `custom-${rule.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${baseRaw.slice(0, 12)}`,
+      sessionId,
       source: "mcp-custom",
       sessionTitle: safeTitle,
       projectName: parentName,
@@ -134,6 +143,16 @@ export function collectGenericDirectorySessions(
       deskIndex: 0,
       startedAt: latest.mtimeMs - 120_000,
       updatedAt: latest.mtimeMs,
+      recentSteps: [
+        {
+          id: "gen-1",
+          timestamp: latest.mtimeMs,
+          kind: "info",
+          label: rule.name,
+          detail: `最近更新了 ${redactText(path.basename(latest.filePath), 60)}`,
+        },
+      ],
+      localHints,
     });
   }
 

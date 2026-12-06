@@ -65,11 +65,28 @@ export interface AgentEvent {
   model?: string;
 }
 
+export interface SessionTraceStep {
+  id: string;
+  timestamp: number;
+  kind: "user" | "tool" | "assistant" | "error" | "info";
+  label: string;
+  detail: string;
+}
+
+export interface SessionLocalHints {
+  canFocusApp?: boolean;
+  canOpenFolder?: boolean;
+  canResumeTerminal?: boolean;
+  appLabel?: string;
+}
+
 export interface KanshanSession {
   sessionId: string;
   source: AgentSource;
   sessionTitle: string;
   projectName: string;
+  gitBranch?: string;
+  currentTask?: string;
   state: SessionLifecycleState;
   summary: string;
   tokensUsed: number;
@@ -83,6 +100,8 @@ export interface KanshanSession {
   lastPokeAt?: number;
   lastErrorHint?: string;
   rescueNote?: ZhihuRescueNote;
+  recentSteps?: SessionTraceStep[];
+  localHints?: SessionLocalHints;
   isDemo?: boolean;
 }
 
@@ -128,7 +147,7 @@ export const SOURCE_META: Record<
   AgentSource,
   { label: string; shortLabel: string; badgeColor: string }
 > = {
-  kstation: { label: "看山工作台", shortLabel: "看山台", badgeColor: "#0066FF" },
+  kstation: { label: "知乎看山工作台", shortLabel: "K-Station", badgeColor: "#0066FF" },
   "claude-code": { label: "Claude Code", shortLabel: "CC", badgeColor: "#D97757" },
   codex: { label: "Codex", shortLabel: "Codex", badgeColor: "#10A37F" },
   antigravity: { label: "Antigravity", shortLabel: "AGY", badgeColor: "#4285F4" },

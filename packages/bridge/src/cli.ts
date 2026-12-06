@@ -9,6 +9,7 @@ import {
 } from "./adapters/generic-dir.ts";
 import { collectKStationSessions } from "./adapters/kstation.ts";
 import { collectPiDurableSessions } from "./adapters/pi.ts";
+import { startLocalActionServer } from "./local-actions.ts";
 
 export async function collectAllLocalSessions(
   customWatchers: DirectoryWatchRule[] = [],
@@ -57,7 +58,13 @@ async function runCli(): Promise<void> {
   const once = process.argv.includes("--once");
   const dryRun = process.argv.includes("--dry-run");
   const intervalMs = Math.max(1500, Number(parseArg("--interval", "3000")) || 3000);
+  const actionPort = Number(parseArg("--action-port", "47891")) || 47891;
   const customWatchers = loadCustomWatchRules(process.argv.slice(2));
+
+  if (!once && !dryRun) {
+    startLocalActionServer(actionPort);
+    console.log(`[kanshan-bridge] local jump server listening on http://127.0.0.1:${actionPort}`);
+  }
 
   const tick = async () => {
     const { sessions, sources } = await collectAllLocalSessions(customWatchers);
