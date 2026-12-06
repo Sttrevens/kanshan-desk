@@ -75,6 +75,7 @@ OfficeRoom Durable Object: 每房间一实例，事件归约 + 状态持久化
 - 站内搜索 `developer.zhihu.com/api/v1/content/zhihu_search`：报错排错锦囊与热点拆解的检索来源，返回标题、摘要、作者、赞同数并保留原帖链接。
 - 全网搜索 `developer.zhihu.com/api/v1/content/global_search`：支持 `scope=global` 补充站外线索，与站内讨论对照。
 - 知乎直答 `developer.zhihu.com/v1/chat/completions`：支持 `zhida-fast-1p5`、`zhida-agent` 和 `zhida-thinking-1p5`，分别用于快速问答、主题 JSON 生成以及报错与热点深度研判。模型生成的主题 JSON 经 `validateThemePack` 校验后生效，不合法时回落到确定性模板。
+- 知乎 OAuth 与个人频道（`openapi.zhihu.com/user`、`/api/v1/user/collections`、`/api/v1/user/followees`）：支持可选知乎登录（不拦截免登体验），登录后自动分配个人专属工位并展示知乎头像与昵称，同时在墙面大屏解锁「热榜 / 收藏 / 关注」三频道切换；OAuth Token 仅托管在服务端 Durable Object，退出或失效即清理。
 - Mac 版看山工作台原生适配：读取 `~/.box-agent-kanshan` 与 `~/Library/Application Support/raccoon-enterprise-zhihu` 会话日志，识别在线、运行时准备、报错等状态，在工位中优先展示并与第三方 Agent 同屏。
 - 官方刘看山 IP 三视图（`docs/assets/kanshan_view_1.jpg` 至 `kanshan_view_3.jpg`）：作为 Canvas 程序化绘制的造型依据，白色梨形身体、双尖耳、黑鼻头、细黑四肢与绒球尾巴全部由代码逐帧绘制。
 
