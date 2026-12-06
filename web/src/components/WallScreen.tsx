@@ -67,7 +67,7 @@ export function WallScreen({
                 type="button"
                 className="wall-hot-item"
                 onClick={() => onPickTopic(item)}
-                title={`${item.title} — 点击派一只刘看山拆解`}
+                title={`点击派刘看山拆解：${item.title}`}
               >
                 <span className={`wall-rank tabular ${item.rank <= 3 ? "top" : ""}`}>
                   {item.rank}
