@@ -18,6 +18,7 @@ export function collectAntigravitySessions(
   now = Date.now(),
   limit = 2,
   snapshot: ProcessSnapshot | null = null,
+  excludeExternalIds?: Set<string>,
 ): KanshanSession[] {
   if (snapshot && !snapshot.isRuntimeAlive(ANTIGRAVITY_LIVENESS_POLICY.match)) {
     return [];
@@ -123,12 +124,18 @@ export function collectAntigravitySessions(
       else if (ageMs < 45_000) state = hasToolCalls ? "tool" : "working";
       else if (ageMs < 3 * 60_000) state = "thinking";
 
+      if (excludeExternalIds?.has(item.convId)) continue;
       const sessionId = `agy:${item.convId.slice(0, 20)}`;
       const localHints = registerLocalTarget({
         sessionId,
         source: "antigravity",
         appName: "Antigravity",
         appLabel: "Antigravity",
+        adoptSpec: {
+          provider: "antigravity",
+          externalId: item.convId,
+          title: currentTask ? redactText(currentTask, 28) : `Antigravity ${item.convId.slice(0, 6)}`,
+        },
       });
 
       out.push({
@@ -138,6 +145,7 @@ export function collectAntigravitySessions(
         projectName: "antigravity-agent",
         currentTask,
         state,
+        controlMode: localHints.canAdopt ? "adoptable" : "observer",
         summary:
           lastSummary ||
           (state === "tool"

@@ -3,7 +3,19 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import type { AgentSource, SessionLocalHints } from "../../shared/src/index.ts";
+import type {
+  AgentSource,
+  ManagedPermissionMode,
+  ManagedProviderId,
+  SessionLocalHints,
+} from "../../shared/src/index.ts";
+import {
+  ALLOWED_BRIDGE_ORIGINS,
+  isAuthorizedBridgeRequest,
+} from "./bridge-auth.ts";
+import type { ManagedRuntimeManager } from "./runtime/manager.ts";
+import { isProviderAvailable, probeManagedProviders } from "./runtime/providers-probe.ts";
+import type { AdoptSessionSpec } from "./runtime/types.ts";
 
 export interface LocalSessionTarget {
   sessionId: string;
@@ -18,14 +30,15 @@ export interface LocalSessionTarget {
   appName?: string;
   appLabel?: string;
   openUrl?: string;
+  /** Optional adoption spec enabling seamless upgrade from passive observer to live managed control */
+  adoptSpec?: AdoptSessionSpec;
 }
 
-const ALLOWED_ORIGINS = new Set([
-  "https://agentpet.4dgames.space",
-  "https://kanshan-desk.quacleswoo.workers.dev",
-  "http://localhost:5178",
-  "http://127.0.0.1:5178",
-]);
+export interface LocalActionServerOptions {
+  authToken?: string;
+  manager?: ManagedRuntimeManager;
+  onTriggerSync?: () => void;
+}
 
 const targetRegistry = new Map<string, LocalSessionTarget>();
 
@@ -110,12 +123,15 @@ export function registerLocalTarget(target: LocalSessionTarget): SessionLocalHin
   );
   const canOpenFolder = Boolean(target.cwd && fs.existsSync(target.cwd));
   const editor = canOpenFolder ? detectInstalledEditor() : null;
+  const canAdopt = Boolean(target.adoptSpec && isProviderAvailable(target.adoptSpec.provider));
   return {
     canOpenSessionUrl,
     sessionUrlLabel: canOpenSessionUrl ? target.sessionUrlLabel || target.appLabel || "客户端" : undefined,
     canFocusApp,
     canOpenFolder,
     canResumeTerminal: Boolean(target.resumeCmd),
+    canAdopt,
+    managedProvider: canAdopt ? target.adoptSpec?.provider : undefined,
     appLabel: target.appLabel || target.appName,
     editorLabel: editor?.label,
   };
@@ -127,6 +143,14 @@ export function clearLocalTargets(): void {
 
 export function getLocalTarget(sessionId: string): LocalSessionTarget | undefined {
   return targetRegistry.get(sessionId);
+}
+
+export function listRegisteredTargetCwds(): string[] {
+  const dirs: string[] = [];
+  for (const t of targetRegistry.values()) {
+    if (t.cwd && fs.existsSync(t.cwd)) dirs.push(t.cwd);
+  }
+  return dirs;
 }
 
 function runCommand(cmd: string, args: string[]): Promise<{ ok: boolean; error?: string }> {
@@ -146,6 +170,19 @@ function escapeSingleQuotedShell(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+async function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<T | null> {
+  let rawBody = "";
+  for await (const chunk of req) {
+    rawBody += String(chunk);
+    if (rawBody.length > maxBytes) break;
+  }
+  try {
+    return JSON.parse(rawBody) as T;
+  } catch {
+    return null;
+  }
+}
+
 export type LocalActionKind =
   | "open_session_url"
   | "focus_app"
@@ -156,8 +193,19 @@ export type LocalActionKind =
 export async function executeLocalAction(
   sessionId: string,
   action: LocalActionKind,
+  manager?: ManagedRuntimeManager,
 ): Promise<{ ok: boolean; message: string; resumeCmd?: string }> {
-  const target = targetRegistry.get(sessionId);
+  const managedSnap = manager?.getSnapshot(sessionId);
+  const target: LocalSessionTarget | undefined =
+    targetRegistry.get(sessionId) ??
+    (managedSnap
+      ? {
+          sessionId: managedSnap.sessionId,
+          source: managedSnap.provider,
+          cwd: managedSnap.cwd,
+        }
+      : undefined);
+
   if (!target) {
     return { ok: false, message: "本机桥接未找到该会话，请等待同步刷新。" };
   }
@@ -241,15 +289,34 @@ export async function executeLocalAction(
   return { ok: false, message: "不支持的操作类型。" };
 }
 
-export function startLocalActionServer(port = 47891): http.Server | null {
+function isValidProvider(v: unknown): v is ManagedProviderId {
+  return v === "codex" || v === "claude-code" || v === "pi-durable" || v === "antigravity";
+}
+
+function isValidPermissionMode(v: unknown): v is ManagedPermissionMode {
+  return v === "ask" || v === "workspace-write" || v === "read-only";
+}
+
+export function startLocalActionServer(
+  port = 47891,
+  options?: LocalActionServerOptions,
+): http.Server | null {
+  const authToken = options?.authToken?.trim() || "";
+  const manager = options?.manager;
+
+  const checkAuth = (req: http.IncomingMessage, url: URL): boolean => {
+    if (!authToken) return true;
+    return isAuthorizedBridgeRequest(req, url, authToken);
+  };
+
   const server = http.createServer(async (req, res) => {
     const origin = String(req.headers.origin || "");
-    const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : "https://agentpet.4dgames.space";
+    const allowOrigin = ALLOWED_BRIDGE_ORIGINS.has(origin) ? origin : "https://agentpet.4dgames.space";
     const headers: Record<string, string> = {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": allowOrigin,
-      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type",
+      "Access-Control-Allow-Methods": "GET,POST,DELETE,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, X-Bridge-Token",
       "Access-Control-Allow-Private-Network": "true",
       Vary: "Origin",
     };
@@ -260,39 +327,318 @@ export function startLocalActionServer(port = 47891): http.Server | null {
       return;
     }
 
-    if (origin && !ALLOWED_ORIGINS.has(origin)) {
+    if (origin && !ALLOWED_BRIDGE_ORIGINS.has(origin)) {
       res.writeHead(403, headers);
       res.end(JSON.stringify({ ok: false, message: "Origin not allowed" }));
       return;
     }
 
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+    const authed = checkAuth(req, url);
 
     if (req.method === "GET" && url.pathname === "/health") {
       const editor = detectInstalledEditor();
-      const targets = Array.from(targetRegistry.values()).map((t) => {
-        const canOpenSessionUrl = isUrlSchemeSupported(t.sessionUrl);
-        const canFocusApp = Boolean(
-          (t.openUrl && isUrlSchemeSupported(t.openUrl)) || isMacAppInstalled(t.appName),
-        );
-        const canOpenFolder = Boolean(t.cwd && fs.existsSync(t.cwd));
-        return {
-          sessionId: t.sessionId,
-          canOpenSessionUrl,
-          sessionUrlLabel: canOpenSessionUrl ? t.sessionUrlLabel || t.appLabel || "客户端" : undefined,
-          canFocusApp,
-          canOpenFolder,
-          canResumeTerminal: Boolean(t.resumeCmd),
-          appLabel: t.appLabel || t.appName,
-          editorLabel: canOpenFolder ? editor?.label : undefined,
-          hasResumeCmd: Boolean(t.resumeCmd),
-        };
-      });
+      const providers = manager ? manager.getProviders() : probeManagedProviders();
+      const targets = authed
+        ? Array.from(targetRegistry.values()).map((t) => {
+            const canOpenSessionUrl = isUrlSchemeSupported(t.sessionUrl);
+            const canFocusApp = Boolean(
+              (t.openUrl && isUrlSchemeSupported(t.openUrl)) || isMacAppInstalled(t.appName),
+            );
+            const canOpenFolder = Boolean(t.cwd && fs.existsSync(t.cwd));
+            const canAdopt = Boolean(t.adoptSpec && isProviderAvailable(t.adoptSpec.provider));
+            return {
+              sessionId: t.sessionId,
+              canOpenSessionUrl,
+              sessionUrlLabel: canOpenSessionUrl ? t.sessionUrlLabel || t.appLabel || "客户端" : undefined,
+              canFocusApp,
+              canOpenFolder,
+              canResumeTerminal: Boolean(t.resumeCmd),
+              canAdopt,
+              managedProvider: canAdopt ? t.adoptSpec?.provider : undefined,
+              appLabel: t.appLabel || t.appName,
+              editorLabel: canOpenFolder ? editor?.label : undefined,
+              hasResumeCmd: Boolean(t.resumeCmd),
+            };
+          })
+        : [];
+      const managedTargets =
+        authed && manager
+          ? manager.listSnapshots().map((s) => {
+              const canOpenFolder = Boolean(s.cwd && fs.existsSync(s.cwd));
+              return {
+                sessionId: s.sessionId,
+                canOpenFolder,
+                canAdopt: false,
+                managedProvider: s.provider,
+                editorLabel: canOpenFolder ? editor?.label : undefined,
+                isManaged: true,
+              };
+            })
+          : [];
       res.writeHead(200, headers);
-      res.end(JSON.stringify({ ok: true, port, targets }));
+      res.end(
+        JSON.stringify({
+          ok: true,
+          port,
+          authRequired: Boolean(authToken),
+          authenticated: authed,
+          controlCapable: Boolean(manager),
+          providers: providers.map((p) => ({
+            id: p.id,
+            label: p.label,
+            shortLabel: p.shortLabel,
+            binary: p.binary,
+            available: p.available,
+            supportsApprovals: p.supportsApprovals,
+            supportsResume: p.supportsResume,
+            supportsDiff: p.supportsDiff,
+            reasonUnavailable: p.reasonUnavailable,
+          })),
+          managedCount: authed && manager ? manager.listSnapshots().length : 0,
+          pendingApprovalCount: authed && manager ? manager.listPendingApprovals().length : 0,
+          targets: [...managedTargets, ...targets],
+        }),
+      );
       return;
     }
 
+    // All routes below require valid pairing token when authToken is configured
+    if (!authed) {
+      res.writeHead(401, headers);
+      res.end(
+        JSON.stringify({
+          ok: false,
+          authRequired: true,
+          message: "本机桥接未配对，请输入终端中显示的配对口令。",
+        }),
+      );
+      return;
+    }
+
+    // --- Managed Control Plane Endpoints (127.0.0.1 only) ---
+    if (req.method === "GET" && url.pathname === "/managed/providers") {
+      const providers = manager ? manager.getProviders(true) : probeManagedProviders(true);
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ ok: true, providers }));
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/managed/workspaces") {
+      const workspaces = manager ? manager.listWorkspaces(listRegisteredTargetCwds()) : [];
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ ok: true, workspaces }));
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/managed/sessions") {
+      res.writeHead(200, headers);
+      res.end(
+        JSON.stringify({
+          ok: true,
+          sessions: manager ? manager.listSnapshots() : [],
+          pendingApprovals: manager ? manager.listPendingApprovals() : [],
+          providers: manager ? manager.getProviders() : probeManagedProviders(),
+        }),
+      );
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/managed/events") {
+      if (!manager) {
+        res.writeHead(501, headers);
+        res.end(JSON.stringify({ ok: false, message: "托管引擎未启用。" }));
+        return;
+      }
+      res.writeHead(200, {
+        ...headers,
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+      });
+      const sendEvent = (event: string, data: unknown) => {
+        if (res.writableEnded) return;
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+      sendEvent("snapshot", {
+        sessions: manager.listSnapshots(),
+        pendingApprovals: manager.listPendingApprovals(),
+        providers: manager.getProviders(),
+      });
+      const unsub = manager.subscribe((ev) => {
+        sendEvent(ev.type, ev.payload);
+      });
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(": ping\n\n");
+      }, 15_000);
+      req.on("close", () => {
+        clearInterval(heartbeat);
+        unsub();
+      });
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/managed/sessions") {
+      if (!manager) {
+        res.writeHead(501, headers);
+        res.end(JSON.stringify({ ok: false, message: "托管引擎未启用。" }));
+        return;
+      }
+      const body = await readJsonBody<{
+        provider?: unknown;
+        cwd?: string;
+        prompt?: string;
+        permissionMode?: unknown;
+        title?: string;
+      }>(req);
+      if (!body || !isValidProvider(body.provider) || !String(body.prompt || "").trim()) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "请选择 Agent 并输入任务指令。" }));
+        return;
+      }
+      try {
+        const session = await manager.startSession({
+          provider: body.provider,
+          cwd: String(body.cwd || process.cwd()).trim(),
+          prompt: String(body.prompt).trim(),
+          permissionMode: isValidPermissionMode(body.permissionMode) ? body.permissionMode : "ask",
+          title: body.title ? String(body.title).trim() : undefined,
+        });
+        options?.onTriggerSync?.();
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ ok: true, session }));
+      } catch (err) {
+        res.writeHead(400, headers);
+        res.end(
+          JSON.stringify({
+            ok: false,
+            message: err instanceof Error ? err.message : "启动托管会话失败。",
+          }),
+        );
+      }
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/managed/adopt") {
+      if (!manager) {
+        res.writeHead(501, headers);
+        res.end(JSON.stringify({ ok: false, message: "托管引擎未启用。" }));
+        return;
+      }
+      const body = await readJsonBody<{
+        sessionId?: string;
+        prompt?: string;
+        permissionMode?: unknown;
+      }>(req);
+      const sid = String(body?.sessionId || "").trim();
+      const prompt = String(body?.prompt || "").trim();
+      const target = targetRegistry.get(sid);
+      if (!sid || !target?.adoptSpec || !prompt) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "该会话不支持原地接管，或指令为空。" }));
+        return;
+      }
+      try {
+        const session = await manager.adoptSession(
+          target.adoptSpec,
+          prompt,
+          isValidPermissionMode(body?.permissionMode) ? body.permissionMode : "ask",
+        );
+        options?.onTriggerSync?.();
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ ok: true, session }));
+      } catch (err) {
+        res.writeHead(400, headers);
+        res.end(
+          JSON.stringify({
+            ok: false,
+            message: err instanceof Error ? err.message : "接管外部会话失败。",
+          }),
+        );
+      }
+      return;
+    }
+
+    const msgMatch =
+      req.method === "POST" && url.pathname.match(/^\/managed\/sessions\/([^/]+)\/message$/);
+    if (msgMatch && manager) {
+      const sid = decodeURIComponent(msgMatch[1]);
+      const body = await readJsonBody<{ text?: string }>(req);
+      const text = String(body?.text || "").trim();
+      if (!text) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "请输入要发送的指令。" }));
+        return;
+      }
+      try {
+        const session = await manager.sendMessage(sid, text);
+        options?.onTriggerSync?.();
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ ok: true, session }));
+      } catch (err) {
+        res.writeHead(400, headers);
+        res.end(
+          JSON.stringify({
+            ok: false,
+            message: err instanceof Error ? err.message : "发送指令失败。",
+          }),
+        );
+      }
+      return;
+    }
+
+    const approveMatch =
+      req.method === "POST" && url.pathname.match(/^\/managed\/sessions\/([^/]+)\/approve$/);
+    if (approveMatch && manager) {
+      const sid = decodeURIComponent(approveMatch[1]);
+      const body = await readJsonBody<{ approvalId?: string; decisionId?: string }>(req);
+      const approvalId = String(body?.approvalId || "").trim();
+      const decisionId = String(body?.decisionId || "").trim();
+      if (!approvalId || !decisionId) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "缺少审批参数。" }));
+        return;
+      }
+      const result = await manager.respondApproval(sid, approvalId, decisionId);
+      options?.onTriggerSync?.();
+      res.writeHead(result.ok ? 200 : 400, headers);
+      res.end(JSON.stringify(result));
+      return;
+    }
+
+    const interruptMatch =
+      req.method === "POST" && url.pathname.match(/^\/managed\/sessions\/([^/]+)\/interrupt$/);
+    if (interruptMatch && manager) {
+      const sid = decodeURIComponent(interruptMatch[1]);
+      try {
+        const session = await manager.interruptSession(sid);
+        options?.onTriggerSync?.();
+        res.writeHead(200, headers);
+        res.end(JSON.stringify({ ok: true, session }));
+      } catch (err) {
+        res.writeHead(400, headers);
+        res.end(
+          JSON.stringify({
+            ok: false,
+            message: err instanceof Error ? err.message : "中止失败。",
+          }),
+        );
+      }
+      return;
+    }
+
+    const closeMatch =
+      req.method === "POST" && url.pathname.match(/^\/managed\/sessions\/([^/]+)\/close$/);
+    if (closeMatch && manager) {
+      const sid = decodeURIComponent(closeMatch[1]);
+      const result = await manager.closeSession(sid);
+      options?.onTriggerSync?.();
+      res.writeHead(result.ok ? 200 : 404, headers);
+      res.end(JSON.stringify(result));
+      return;
+    }
+
+    // --- Existing Local Jump / Resume Endpoints ---
     const sessionMatch = req.method === "GET" && url.pathname.match(/^\/session\/(.+)$/);
     if (sessionMatch) {
       const sid = decodeURIComponent(sessionMatch[1]);
@@ -316,17 +662,7 @@ export function startLocalActionServer(port = 47891): http.Server | null {
     }
 
     if (req.method === "POST" && url.pathname === "/action") {
-      let rawBody = "";
-      for await (const chunk of req) {
-        rawBody += String(chunk);
-        if (rawBody.length > 8192) break;
-      }
-      let parsed: { sessionId?: string; action?: string } | null = null;
-      try {
-        parsed = JSON.parse(rawBody) as { sessionId?: string; action?: string };
-      } catch {
-        parsed = null;
-      }
+      const parsed = await readJsonBody<{ sessionId?: string; action?: string }>(req, 8192);
       const sid = String(parsed?.sessionId || "").trim();
       const action = parsed?.action;
       if (
@@ -341,7 +677,7 @@ export function startLocalActionServer(port = 47891): http.Server | null {
         res.end(JSON.stringify({ ok: false, message: "无效的跳转参数。" }));
         return;
       }
-      const result = await executeLocalAction(sid, action);
+      const result = await executeLocalAction(sid, action, manager);
       res.writeHead(result.ok ? 200 : 400, headers);
       res.end(JSON.stringify(result));
       return;
@@ -357,7 +693,7 @@ export function startLocalActionServer(port = 47891): http.Server | null {
     }
   });
   server.listen(port, "127.0.0.1", () => {
-    console.log(`[kanshan-bridge] local action server listening on http://127.0.0.1:${port}`);
+    console.log(`[kanshan-bridge] local control server listening on http://127.0.0.1:${port}`);
   });
   return server;
 }

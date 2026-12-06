@@ -318,6 +318,14 @@ export class OfficeRoom {
         gitBranch: s.gitBranch ? redactText(s.gitBranch, 40) : undefined,
         currentTask: s.currentTask ? redactText(s.currentTask, 120) : undefined,
         state: s.state || "idle",
+        controlMode:
+          s.controlMode === "managed" || s.controlMode === "adoptable" || s.controlMode === "observer"
+            ? s.controlMode
+            : undefined,
+        pendingApprovalCount:
+          typeof s.pendingApprovalCount === "number" && s.pendingApprovalCount > 0
+            ? Math.min(20, Math.floor(s.pendingApprovalCount))
+            : undefined,
         summary: redactText(s.summary || "监听中", 120),
         tokensUsed: Math.max(0, Number(s.tokensUsed) || 0),
         completedTasks: Math.max(0, Number(s.completedTasks) || 0),
@@ -352,6 +360,14 @@ export class OfficeRoom {
                 canFocusApp: Boolean(s.localHints.canFocusApp),
                 canOpenFolder: Boolean(s.localHints.canOpenFolder),
                 canResumeTerminal: Boolean(s.localHints.canResumeTerminal),
+                canAdopt: Boolean(s.localHints.canAdopt),
+                managedProvider:
+                  s.localHints.managedProvider === "codex" ||
+                  s.localHints.managedProvider === "claude-code" ||
+                  s.localHints.managedProvider === "pi-durable" ||
+                  s.localHints.managedProvider === "antigravity"
+                    ? s.localHints.managedProvider
+                    : undefined,
                 appLabel: s.localHints.appLabel
                   ? redactText(String(s.localHints.appLabel), 24)
                   : undefined,

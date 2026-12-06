@@ -9,11 +9,12 @@ import {
 } from "../../../shared/src/index.ts";
 import { listDurableJobs } from "../durable-runner.ts";
 import { registerLocalTarget } from "../local-actions.ts";
-import type { ProcessSnapshot } from "../runtime-liveness.ts";
+import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
 
 const PI_CLI_MATCH = {
   cliBins: ["pi"],
   scriptMarkers: ["pi-coding-agent", "@mariozechner/pi"],
+  excludeArgs: /--mode\s+rpc/i,
 };
 
 async function fetchPiWorkbenchStatus(baseUrl: string): Promise<{ online: boolean; runningIds: Set<string> }> {
@@ -36,6 +37,7 @@ export async function collectPiDurableSessions(
   limit = 2,
   maxIdleAgeMs = 15 * 60_000,
   snapshot: ProcessSnapshot | null = null,
+  excludeExternalIds?: Set<string>,
 ): Promise<KanshanSession[]> {
   const out: KanshanSession[] = [];
 
@@ -99,10 +101,17 @@ export async function collectPiDurableSessions(
   walk(piRoot, 0);
   candidates.sort((a, b) => b.mtime - a.mtime);
 
-  for (const c of candidates.slice(0, limit * 2)) {
-    if (out.length >= limit) break;
+  const fileSessions: KanshanSession[] = [];
+  const fileSessionCwds = new Map<string, string>();
+  const alwaysKeepIds = new Set<string>();
+
+  for (const c of candidates.slice(0, Math.max(limit * 3, 6))) {
     try {
       const sid = path.basename(c.file, ".jsonl");
+      const uuidTail = sid.split("_").pop() || sid;
+      if (excludeExternalIds?.has(c.file) || excludeExternalIds?.has(sid) || excludeExternalIds?.has(uuidTail)) {
+        continue;
+      }
       const isRunning = runningIds.has(sid);
       const isFresh = now - c.mtime <= maxIdleAgeMs;
       // Only include a Pi session if Workbench reports it running OR a live `pi` CLI process is running with recent activity
@@ -180,22 +189,31 @@ export async function collectPiDurableSessions(
 
       const isLive = isRunning || now - c.mtime < 45_000;
       const sessionId = `pi:${sid.slice(0, 24)}`;
-      const uuidTail = sid.split("_").pop() || sid;
+      const validCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined;
+      if (validCwd) fileSessionCwds.set(sessionId, validCwd);
+      if (isRunning) alwaysKeepIds.add(sessionId);
       const localHints = registerLocalTarget({
         sessionId,
         source: "pi-durable",
-        cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
+        cwd: validCwd,
         openUrl: piWebOnline ? piWebUrl : undefined,
         appLabel: piWebOnline ? "Pi 工作台" : undefined,
         resumeCmd: `pi --session ${uuidTail}`,
+        adoptSpec: {
+          provider: "pi-durable",
+          externalId: c.file,
+          cwd: validCwd,
+          title: `${sanitizeProjectName(cwd)} 会话`,
+        },
       });
-      out.push({
+      fileSessions.push({
         sessionId,
         source: "pi-durable",
         sessionTitle: `${sanitizeProjectName(cwd)} 会话`,
         projectName: sanitizeProjectName(cwd),
         currentTask,
         state: isLive ? "working" : "idle",
+        controlMode: localHints.canAdopt ? "adoptable" : "observer",
         summary:
           lastSummary ||
           (isLive
@@ -205,7 +223,7 @@ export async function collectPiDurableSessions(
         completedTasks: isLive ? 0 : 1,
         rescuedErrors: 0,
         model,
-        deskIndex: out.length,
+        deskIndex: out.length + fileSessions.length,
         startedAt: c.mtime - 300_000,
         updatedAt: c.mtime,
         recentSteps: steps.slice(-7),
@@ -217,5 +235,18 @@ export async function collectPiDurableSessions(
     }
   }
 
-  return out.slice(0, limit);
+  const liveFiles = filterLiveSessions(
+    fileSessions,
+    {
+      kind: "cli",
+      match: PI_CLI_MATCH,
+      activeWindowMs: maxIdleAgeMs,
+      extraLive: piWebOnline,
+      alwaysKeepIds,
+      sessionCwds: fileSessionCwds,
+    },
+    snapshot,
+    now,
+  );
+  return [...out, ...liveFiles].slice(0, limit);
 }

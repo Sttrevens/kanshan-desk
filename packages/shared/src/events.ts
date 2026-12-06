@@ -7,6 +7,12 @@ export type AgentSource =
   | "zhihu-task"
   | "mcp-custom";
 
+export type ManagedProviderId = "codex" | "claude-code" | "pi-durable" | "antigravity";
+
+export type SessionControlMode = "managed" | "adoptable" | "observer";
+
+export type ManagedPermissionMode = "ask" | "workspace-write" | "read-only";
+
 export type SessionLifecycleState =
   | "idle"
   | "working"
@@ -79,6 +85,8 @@ export interface SessionLocalHints {
   canFocusApp?: boolean;
   canOpenFolder?: boolean;
   canResumeTerminal?: boolean;
+  canAdopt?: boolean;
+  managedProvider?: ManagedProviderId;
   appLabel?: string;
   editorLabel?: string;
 }
@@ -91,6 +99,8 @@ export interface KanshanSession {
   gitBranch?: string;
   currentTask?: string;
   state: SessionLifecycleState;
+  controlMode?: SessionControlMode;
+  pendingApprovalCount?: number;
   summary: string;
   tokensUsed: number;
   completedTasks: number;

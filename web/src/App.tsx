@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
@@ -8,6 +8,7 @@ import {
   Monitor,
   Palette,
   Send,
+  ShieldAlert,
   Sparkles,
 } from "lucide-react";
 import {
@@ -69,7 +70,63 @@ export function App() {
   if (!engineRef.current) engineRef.current = new DioramaSceneEngine();
 
   const localBridge = useLocalBridge();
-  const sessions = room?.sessions ?? [];
+  const cloudSessions = room?.sessions ?? [];
+
+  // Overlay live 127.0.0.1 SSE managed sessions directly onto room sessions for <50ms Canvas & UI reactivity
+  const sessions = useMemo<KanshanSession[]>(() => {
+    const localManaged = Object.values(localBridge.managedSessions);
+    if (localManaged.length === 0) return cloudSessions;
+
+    const managedConverted: KanshanSession[] = localManaged.map((m, idx) => {
+      const lastMsg = m.messages[m.messages.length - 1];
+      const existing = cloudSessions.find((cs) => cs.sessionId === m.sessionId);
+      return {
+        sessionId: m.sessionId,
+        source: m.provider,
+        sessionTitle: m.title,
+        projectName: m.projectName,
+        gitBranch: m.gitBranch,
+        currentTask: m.title,
+        state: m.pendingApprovals.length > 0 ? "needs_action" : m.state,
+        controlMode: "managed",
+        pendingApprovalCount: m.pendingApprovals.length || undefined,
+        summary:
+          m.pendingApprovals.length > 0
+            ? `等待确认：${m.pendingApprovals[0].title}`
+            : lastMsg?.text?.split("\n")[0]?.slice(0, 88) || "托管会话运行中",
+        tokensUsed: m.tokensUsed,
+        completedTasks: m.completedTasks,
+        rescuedErrors: existing?.rescuedErrors ?? 0,
+        model: m.model,
+        deskIndex: existing?.deskIndex ?? idx % 5,
+        startedAt: m.startedAt,
+        updatedAt: m.updatedAt,
+        coffeeBoostUntil: existing?.coffeeBoostUntil,
+        lastPokeAt: existing?.lastPokeAt,
+        rescueNote: existing?.rescueNote,
+        lastErrorHint:
+          m.state === "error"
+            ? m.messages.findLast((x) => x.role === "error")?.text || m.exitError
+            : undefined,
+        isDemo: false,
+      };
+    });
+
+    const managedIds = new Set(managedConverted.map((s) => s.sessionId));
+    const rest = cloudSessions.filter((s) => !managedIds.has(s.sessionId) && !s.isDemo);
+    return [...managedConverted, ...rest].map((s, idx) => ({ ...s, deskIndex: idx % 5 }));
+  }, [cloudSessions, localBridge.managedSessions]);
+
+  const seenApprovalIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const ap of localBridge.pendingApprovals) {
+      if (!seenApprovalIdsRef.current.has(ap.id)) {
+        seenApprovalIdsRef.current.add(ap.id);
+        engineRef.current?.showBubble(ap.sessionId, "有操作等你确认");
+      }
+    }
+  }, [localBridge.pendingApprovals]);
+
   const selectedId = selectedSessionId ?? sessions[0]?.sessionId ?? null;
   const isCloudBridgeFresh = Boolean(
     room?.bridgeConnectedAt && Date.now() - room.bridgeConnectedAt < 20_000,
@@ -77,18 +134,22 @@ export function App() {
   const isBridgeLive = localBridge.localOnline || isCloudBridgeFresh;
   const isPureDemoRoom =
     roomId === "public-demo" && !isBridgeLive && sessions.length > 0 && sessions.every((s) => s.isDemo);
-  const modeBadgeDotClass = localBridge.localOnline
-    ? "live"
-    : isCloudBridgeFresh
-      ? "cloud"
-      : "";
-  const modeBadgeText = localBridge.localOnline
-    ? COPY.modeBadgeLive
-    : isCloudBridgeFresh
-      ? COPY.modeBadgeCloudOnly
-      : roomId === "public-demo"
-        ? COPY.modeBadgeDemo
-        : COPY.modeBadgeOffline;
+  const modeBadgeDotClass =
+    localBridge.localOnline && localBridge.authenticated
+      ? "live"
+      : localBridge.localOnline || isCloudBridgeFresh
+        ? "cloud"
+        : "";
+  const modeBadgeText =
+    localBridge.localOnline && localBridge.authenticated
+      ? COPY.modeBadgeLive
+      : localBridge.localOnline
+        ? "待配对本机"
+        : isCloudBridgeFresh
+          ? COPY.modeBadgeCloudOnly
+          : roomId === "public-demo"
+            ? COPY.modeBadgeDemo
+            : COPY.modeBadgeOffline;
 
   // Latest state refs for smooth 60fps requestAnimationFrame loop
   const renderStateRef = useRef({
@@ -323,6 +384,23 @@ export function App() {
             <span className={`status-dot ${modeBadgeDotClass}`} />
             <span>{modeBadgeText}</span>
           </span>
+          {localBridge.pendingApprovals.length > 0 && (
+            <button
+              type="button"
+              className="approval-topbar-pill"
+              onClick={() => {
+                const first = localBridge.pendingApprovals[0];
+                setSideTab("office");
+                setSelectedSessionId(first.sessionId);
+                setInspectorDetailOpen(true);
+              }}
+            >
+              <ShieldAlert size={13} />
+              <span>
+                {localBridge.pendingApprovals.length} {COPY.approvalBannerLabel}
+              </span>
+            </button>
+          )}
         </div>
 
         <div className="topbar-right">
@@ -510,10 +588,8 @@ export function App() {
               theme={activeTheme}
               progression={progression}
               busy={busyAction}
-              localOnline={localBridge.localOnline}
-              localTargets={localBridge.localTargets}
+              localBridge={localBridge}
               isCloudBridgeFresh={isCloudBridgeFresh}
-              onMarkLocalOffline={localBridge.markOffline}
               onSelect={(id, openDetail) => {
                 setSelectedSessionId(id);
                 if (openDetail) setInspectorDetailOpen(true);
@@ -552,6 +628,7 @@ export function App() {
               bridgeConnectedAt={room?.bridgeConnectedAt ?? null}
               clientSecret={clientSecret}
               hasServerSecret={hotList.hasAccessSecret}
+              localBridge={localBridge}
               onChangeRoom={setRoomId}
               onSaveSecret={setClientSecret}
             />

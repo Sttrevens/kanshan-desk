@@ -108,6 +108,7 @@ export function collectCodexSessions(
   now = Date.now(),
   limit = 2,
   snapshot: ProcessSnapshot | null = null,
+  excludeExternalIds?: Set<string>,
 ): KanshanSession[] {
   const desktopAlive = !snapshot || snapshot.isRuntimeAlive(CODEX_DESKTOP_POLICY.match);
   const cliAlive = !snapshot || snapshot.isRuntimeAlive(CODEX_CLI_POLICY.match);
@@ -170,9 +171,12 @@ export function collectCodexSessions(
 
     const desktopSessions: KanshanSession[] = [];
     const cliSessions: KanshanSession[] = [];
+    const cliCwds = new Map<string, string>();
 
     for (let idx = 0; idx < rows.length; idx++) {
       const row = rows[idx];
+      const rawId = String(row.id).trim();
+      if (excludeExternalIds?.has(rawId)) continue;
       const updatedAt = Number(row.updated_at_ms) || now;
       const ageMs = now - updatedAt;
       const projectName = sanitizeProjectName(row.cwd || "codex-workspace");
@@ -181,9 +185,10 @@ export function collectCodexSessions(
         !rawTitle || isOpaqueId(rawTitle) ? `${projectName} 会话` : redactText(rawTitle, 36);
       const sessionId = `codex:${String(row.id).slice(0, 24)}`;
 
-      const rawId = String(row.id).trim();
       const src = String(row.source || "").toLowerCase();
       const orig = String(row.originator || "").toLowerCase();
+      // Threads originated by kanshan-desk's own managed app-server are owned by ManagedRuntimeManager, never passive ghosts
+      if (orig === "kanshan-desk") continue;
       const isCliOrExec = src === "cli" || src === "exec" || orig === "codex_exec" || orig === "codex_cli_rs";
       const isDesktopOrigin = !isCliOrExec && (orig.includes("desktop") || src === "vscode");
 
@@ -199,15 +204,24 @@ export function collectCodexSessions(
         ? redactText(String(row.first_user_message), 110)
         : sessionTitle;
 
+      const validCwd = row.cwd && fs.existsSync(row.cwd) ? row.cwd : undefined;
+      if (!isDesktopOrigin && validCwd) cliCwds.set(sessionId, validCwd);
+
       const localHints = registerLocalTarget({
         sessionId,
         source: "codex",
-        cwd: row.cwd && fs.existsSync(row.cwd) ? row.cwd : undefined,
+        cwd: validCwd,
         // Verified Codex Desktop deep link: codex://threads/<thread_id> (validated against installed Info.plist schemes at runtime!)
         // CLI/TUI sessions (source === 'cli' | 'exec') keep sessionUrl undefined so Terminal resume stays primary.
         sessionUrl: isDesktopOrigin ? `codex://threads/${encodeURIComponent(rawId)}` : undefined,
         sessionUrlLabel: "Codex GUI",
         resumeCmd: `codex resume ${rawId}`,
+        adoptSpec: {
+          provider: "codex",
+          externalId: rawId,
+          cwd: validCwd,
+          title: sessionTitle,
+        },
       });
 
       const recentSteps =
@@ -231,6 +245,7 @@ export function collectCodexSessions(
         gitBranch: row.git_branch ? redactText(row.git_branch, 36) : undefined,
         currentTask,
         state,
+        controlMode: localHints.canAdopt ? "adoptable" : "observer",
         summary:
           rollout.lastSummary ||
           (state === "working"
@@ -254,7 +269,12 @@ export function collectCodexSessions(
     }
 
     const liveDesktop = filterLiveSessions(desktopSessions, CODEX_DESKTOP_POLICY, snapshot, now);
-    const liveCli = filterLiveSessions(cliSessions, CODEX_CLI_POLICY, snapshot, now);
+    const liveCli = filterLiveSessions(
+      cliSessions,
+      { ...CODEX_CLI_POLICY, sessionCwds: cliCwds },
+      snapshot,
+      now,
+    );
     return [...liveDesktop, ...liveCli]
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, limit);

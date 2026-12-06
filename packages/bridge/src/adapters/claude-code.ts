@@ -14,9 +14,10 @@ import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts
 const CLAUDE_LIVENESS_POLICY = {
   kind: "cli" as const,
   match: {
-    appBundles: ["Claude"],
+    // Strictly external CLI/TUI processes only — never ordinary Claude.app chat or our own managed stream-json children
     cliBins: ["claude"],
     scriptMarkers: ["claude-code"],
+    excludeArgs: /--input-format\s+stream-json/i,
   },
 };
 
@@ -24,6 +25,7 @@ export function collectClaudeCodeSessions(
   now = Date.now(),
   limit = 2,
   snapshot: ProcessSnapshot | null = null,
+  excludeExternalIds?: Set<string>,
 ): KanshanSession[] {
   if (snapshot && !snapshot.isRuntimeAlive(CLAUDE_LIVENESS_POLICY.match)) {
     return [];
@@ -59,8 +61,9 @@ export function collectClaudeCodeSessions(
 
   candidates.sort((a, b) => b.mtime - a.mtime);
   const out: KanshanSession[] = [];
+  const sessionCwds = new Map<string, string>();
 
-  for (const item of candidates.slice(0, limit)) {
+  for (const item of candidates.slice(0, Math.max(limit * 3, 6))) {
     try {
       const raw = fs.readFileSync(item.file, "utf8");
       const lines = raw.split(/\r?\n/).filter(Boolean).slice(-60);
@@ -177,12 +180,22 @@ export function collectClaudeCodeSessions(
       else if (ageMs < 60_000) state = lastType === "user" ? "thinking" : "working";
       else if (ageMs < 5 * 60_000) state = "tool";
 
+      if (excludeExternalIds?.has(rawSessionId)) continue;
+
       const sessionId = `cc:${rawSessionId.slice(0, 24)}`;
+      const validCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined;
+      if (validCwd) sessionCwds.set(sessionId, validCwd);
       const localHints = registerLocalTarget({
         sessionId,
         source: "claude-code",
-        cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
+        cwd: validCwd,
         resumeCmd: `claude --resume ${rawSessionId}`,
+        adoptSpec: {
+          provider: "claude-code",
+          externalId: rawSessionId,
+          cwd: validCwd,
+          title: title || `${projectName} 会话`,
+        },
       });
 
       out.push({
@@ -193,6 +206,7 @@ export function collectClaudeCodeSessions(
         gitBranch,
         currentTask: currentTask || title,
         state,
+        controlMode: localHints.canAdopt ? "adoptable" : "observer",
         summary:
           lastSummary ||
           (state === "working"
@@ -218,5 +232,10 @@ export function collectClaudeCodeSessions(
     }
   }
 
-  return filterLiveSessions(out, CLAUDE_LIVENESS_POLICY, snapshot, now).slice(0, limit);
+  return filterLiveSessions(
+    out,
+    { ...CLAUDE_LIVENESS_POLICY, sessionCwds },
+    snapshot,
+    now,
+  ).slice(0, limit);
 }

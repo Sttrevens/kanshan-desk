@@ -21,6 +21,8 @@ import {
   registerLocalTarget,
   startLocalActionServer,
 } from "../src/local-actions.ts";
+import { loadOrCreateBridgeToken } from "../src/bridge-auth.ts";
+import { ManagedRuntimeManager } from "../src/runtime/manager.ts";
 import { createProcessSnapshot, filterLiveSessions } from "../src/runtime-liveness.ts";
 import { sanitizeProjectName, type KanshanSession } from "../../shared/src/index.ts";
 
@@ -560,5 +562,127 @@ describe("unified runtime process liveness gate", () => {
     } finally {
       fs.rmSync(cfgHome, { recursive: true, force: true });
     }
+  });
+
+  it("never treats ordinary Claude.app desktop chat as a live Claude Code CLI and binds CLI sessions by process count & cwd", () => {
+    const now = Date.now();
+    const repoA = makeTempDir("kanshan-cwd-a-");
+    const repoB = makeTempDir("kanshan-cwd-b-");
+    try {
+      const claudePolicy = {
+        kind: "cli" as const,
+        match: {
+          cliBins: ["claude"],
+          scriptMarkers: ["claude-code"],
+          excludeArgs: /--input-format\s+stream-json/i,
+        },
+        sessionCwds: new Map([
+          ["cc:a", repoA],
+          ["cc:b", repoB],
+        ]),
+      };
+      const sessions = [makeSession("cc:a", now - 30_000), makeSession("cc:b", now - 10_000)];
+
+      // Only Claude.app open -> 0 Claude Code CLI sessions
+      const desktopOnly = createProcessSnapshot([
+        "2001 ?? /Applications/Claude.app/Contents/MacOS/Claude",
+      ]);
+      assert.equal(filterLiveSessions(sessions, claudePolicy, desktopOnly, now).length, 0);
+
+      // 1 external claude CLI process running in repoA -> keeps ONLY cc:a, drops newer dead log cc:b
+      const oneCliInRepoA = createProcessSnapshot(
+        ["5001 ttys003 /Users/alice/.local/bin/claude"],
+        new Map([[5001, repoA]]),
+      );
+      const filtered = filterLiveSessions(sessions, claudePolicy, oneCliInRepoA, now);
+      assert.equal(filtered.length, 1);
+      assert.equal(filtered[0].sessionId, "cc:a");
+
+      // Managed stream-json subprocess owned by bridge is excluded from passive CLI matching
+      const managedOnly = createProcessSnapshot([
+        "5002 ?? /Users/alice/.local/bin/claude -p --input-format stream-json --output-format stream-json",
+      ]);
+      assert.equal(filterLiveSessions(sessions, claudePolicy, managedOnly, now).length, 0);
+    } finally {
+      fs.rmSync(repoA, { recursive: true, force: true });
+      fs.rmSync(repoB, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bridge pairing token security and managed control API", () => {
+  const tokenDir = makeTempDir("kanshan-token-test-");
+  const tokenFile = path.join(tokenDir, "bridge-token");
+  const token = loadOrCreateBridgeToken({ tokenFile });
+  const manager = new ManagedRuntimeManager();
+  const server = startLocalActionServer(47992, { authToken: token, manager });
+
+  after(async () => {
+    await manager.shutdown();
+    server?.close();
+    fs.rmSync(tokenDir, { recursive: true, force: true });
+  });
+
+  it("persists a 0600 pairing token, hides targets when unauthenticated, and blocks unauthorized control requests", async () => {
+    assert.ok(token.length >= 24);
+    assert.equal(loadOrCreateBridgeToken({ tokenFile }), token);
+
+    registerLocalTarget({
+      sessionId: "codex:secret-thread",
+      source: "codex",
+      cwd: tokenDir,
+      resumeCmd: "codex resume secret-thread",
+    });
+
+    // Unauthenticated /health succeeds for discovery, but exposes 0 targets and authenticated=false
+    const unauthHealth = await fetch("http://127.0.0.1:47992/health", {
+      headers: { Origin: "https://agentpet.4dgames.space" },
+    });
+    assert.equal(unauthHealth.status, 200);
+    const h1 = (await unauthHealth.json()) as {
+      authRequired: boolean;
+      authenticated: boolean;
+      targets: unknown[];
+    };
+    assert.equal(h1.authRequired, true);
+    assert.equal(h1.authenticated, false);
+    assert.equal(h1.targets.length, 0);
+
+    // Unauthenticated /managed/sessions & /action are rejected with 401
+    const unauthSessions = await fetch("http://127.0.0.1:47992/managed/sessions", {
+      headers: { Origin: "https://agentpet.4dgames.space" },
+    });
+    assert.equal(unauthSessions.status, 401);
+
+    const unauthAction = await fetch("http://127.0.0.1:47992/action", {
+      method: "POST",
+      headers: { Origin: "https://agentpet.4dgames.space", "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: "codex:secret-thread", action: "open_folder" }),
+    });
+    assert.equal(unauthAction.status, 401);
+
+    // Authenticated requests succeed
+    const authHealth = await fetch("http://127.0.0.1:47992/health", {
+      headers: { Origin: "https://agentpet.4dgames.space", "X-Bridge-Token": token },
+    });
+    assert.equal(authHealth.status, 200);
+    const h2 = (await authHealth.json()) as {
+      authenticated: boolean;
+      controlCapable: boolean;
+      targets: Array<{ sessionId: string }>;
+      providers: Array<{ id: string }>;
+    };
+    assert.equal(h2.authenticated, true);
+    assert.equal(h2.controlCapable, true);
+    assert.ok(h2.targets.some((t) => t.sessionId === "codex:secret-thread"));
+    assert.ok(h2.providers.some((p) => p.id === "codex"));
+
+    const authSessions = await fetch("http://127.0.0.1:47992/managed/sessions", {
+      headers: { Origin: "https://agentpet.4dgames.space", "X-Bridge-Token": token },
+    });
+    assert.equal(authSessions.status, 200);
+    const sBody = (await authSessions.json()) as { ok: boolean; sessions: unknown[] };
+    assert.equal(sBody.ok, true);
+    assert.deepEqual(sBody.sessions, []);
   });
 });

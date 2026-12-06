@@ -1,8 +1,8 @@
 # 看山工位 KanShan Desk
 
-把本机正在跑的 AI Agent 会话搬进一间 2.5D 刘看山办公室。定位类似 T3 Code 的跨 Agent 陪伴壳：保留看山工作台、Claude Code、Codex、Antigravity 和 Pi Durable 原有执行方式，在它们之上叠一层「一个会话一只刘看山」的空间界面、实时知乎热榜大屏、报错知乎锦囊，以及开放给外部 AI 的 4 步 2.5D 主题生成 MCP 工作流。
+把多 Agent 编排工作台搬进刘看山办公室，做成看山版 T3 Code。你可以在浏览器里直接新建并续写本机 Codex、Pi、Claude Code、Antigravity CLI 会话，查看流式对话、代码改动 Diff 并在网页内点击审批，同时保留零侵入旁观模式，把你在外部终端、Antigravity 和知乎看山工作台里跑着的进程收进同一间办公室。每个工位对应一条真实任务进度，墙上大屏接入知乎热榜、个人收藏、关注与知乎直答，开发卡住时就地查资料。
 
-KanShan Desk is a T3 Code-style cross-agent companion shell over your existing coding agents (Zhihu K-Station, Claude Code, Codex, Antigravity, Pi Durable). It keeps your local agents untouched and puts every active session into a 2.5D miniature room with its own Liu Kanshan figurine, a live Zhihu hot-list wall screen, Zhihu-grounded error rescue cards, and a 4-step MCP workflow for generating custom 2.5D themes.
+KanShan Desk is a Liu Kanshan edition of a T3 Code-style dual-mode local agent workbench. Manage local Codex (`codex app-server`), Pi (`pi --mode rpc`), Claude Code, and Antigravity CLI (`agy`) sessions directly from your browser with live streaming turns, unified diffs, and interactive approval cards over authenticated `127.0.0.1` loopback, while keeping zero-intrusion passive observation for external terminals, Antigravity Desktop, and Zhihu K-Station.
 
 - 公网 Demo / Live demo: <https://agentpet.4dgames.space>
 - 迷你桌宠模式 / Mini pet mode: <https://agentpet.4dgames.space/?mode=pet>
@@ -13,10 +13,11 @@ KanShan Desk is a T3 Code-style cross-agent companion shell over your existing c
 
 ## 功能 / Features
 
-- 多 Agent 本地桥接：优先适配 Mac 版看山工作台，同时兼容 Claude Code、Codex、Antigravity 与 Pi Durable，每个活跃会话分配一只刘看山，动作随任务状态实时变化。
-- 墙面知乎热榜与直答调研：实时滚动知乎热榜，点任一话题即可派一只刘看山调用知乎直答返回结论与原帖链接。
-- 报错自动查知乎锦囊：会话卡在报错时结合错误上下文调用知乎搜索与直答，排查要点直接送到对应工位。
-- 四套 2.5D 主题与 MCP 主题工坊：内置知乎现代办公室、极地知识大陆营地、深夜京都拉面馆、北极号轨道舰桥，并开放 7 个 MCP 工具让任意外部 AI 按 4 步工作流生成并热切自定义 2.5D 房间。
+- 双模多 Agent 控制面（托管 + 旁观）：支持通过结构化协议在网页内新建、追问、中止与交互审批本机 Codex、Pi、Claude Code 与 Antigravity CLI，并对已发现的外部会话支持原地接管；同时默认保留零侵入旁观模式跟踪知乎看山工作台、Antigravity、Cursor 等外部进程。
+- 本机配对安全与隐私双轨：bridge 启动时自动生成 `0600` 权限配对口令，完整对话、代码改动 Diff 与审批仅走浏览器直连 `127.0.0.1:47891`；同步至公网房间的数据只保留脱敏后的状态、项目名和摘要。
+- 墙面知乎热榜、个人频道与直答调研：实时滚动知乎热榜，支持可选知乎 OAuth 登录解锁「收藏 / 关注」频道与个人专属工位，点任一条目即可派刘看山调用知乎直答梳理要点。
+- 报错查知乎锦囊：会话报错时结合错误上下文调用知乎搜索与直答，排查要点直接送到对应工位。
+- 四套 2.5D 主题与 MCP 主题工坊：内置知乎现代办公室、极地知识大陆营地、深夜京都拉面馆、北极号轨道舰桥，并开放 7 个 MCP 工具让外部 AI 按 4 步工作流生成并热切自定义 2.5D 房间。
 - 轻量互动与桌宠：支持迷你桌宠（`?mode=pet`）、递咖啡、戳一戳、token 经验值与办公手账。
 
 ## 快速开始 / Quickstart
@@ -34,7 +35,7 @@ npm install
 ```bash
 npm run dev        # Vite 前端开发服务器，http://localhost:5178，/api 代理到 127.0.0.1:8787
 npm run worker:dev # wrangler dev 本地跑 Cloudflare Worker + Durable Object
-npm test           # node:test 单元测试（shared / bridge / mcp / worker，78 项）
+npm test           # node:test 单元测试（shared / bridge / mcp / worker，80 项）
 npm run typecheck  # tsc --noEmit
 npm run build      # 构建前端到 web/dist
 npm run deploy     # npm run build && wrangler deploy
