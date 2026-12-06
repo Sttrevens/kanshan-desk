@@ -24,7 +24,7 @@ export function BridgePanel({
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://agentpet.4dgames.space";
-  const bridgeCmd = `{ [ -d ~/.kanshan-desk ] || git clone --depth 1 https://github.com/Sttrevens/kanshan-desk.git ~/.kanshan-desk; } && node --experimental-strip-types ~/.kanshan-desk/packages/bridge/src/cli.ts --server ${origin} --room ${roomId}`;
+  const bridgeCmd = `{ [ -d ~/.kanshan-desk ] && git -C ~/.kanshan-desk pull --ff-only -q 2>/dev/null || [ -d ~/.kanshan-desk ] || git clone --depth 1 https://github.com/Sttrevens/kanshan-desk.git ~/.kanshan-desk; } && node --experimental-strip-types ~/.kanshan-desk/packages/bridge/src/cli.ts --server ${origin} --room ${roomId}`;
   const pushExample = `curl -sS -X POST ${origin}/api/rooms/${roomId}/events -H "Content-Type: application/json" -d '{"event":{"source":"mcp-custom","sessionId":"my-agent","sessionTitle":"自定义 Agent","status":"working","summary":"运行中","tokensDelta":1200}}'`;
 
   const copyCommand = async () => {

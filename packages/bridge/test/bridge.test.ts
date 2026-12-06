@@ -161,6 +161,63 @@ describe("codex adapter sanitization", () => {
     assert.ok(!dump.includes(UUID));
   });
 
+  it("filters out subagent threads and registers codex:// sessionUrl for Desktop threads", () => {
+    const deskHome = makeTempDir("kanshan-codex-desk-");
+    const prev = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = deskHome;
+    try {
+      const now = Date.now();
+      const db = new DatabaseSync(path.join(deskHome, "state_5.sqlite"));
+      db.exec(`
+        CREATE TABLE threads (
+          id TEXT, title TEXT, cwd TEXT, tokens_used INTEGER,
+          updated_at_ms INTEGER, created_at_ms INTEGER, model TEXT,
+          archived INTEGER, updated_at INTEGER,
+          originator TEXT, thread_source TEXT, source TEXT
+        );
+      `);
+      db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "desk-thread-1",
+        "桌面端主任务",
+        deskHome,
+        240,
+        now - 1000,
+        now - 60_000,
+        "gpt-5-codex",
+        0,
+        Math.floor(now / 1000),
+        "Codex Desktop",
+        "user",
+        "vscode",
+      );
+      db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "sub-thread-2",
+        "内部子任务",
+        deskHome,
+        120,
+        now - 500,
+        now - 30_000,
+        "gpt-5-codex",
+        0,
+        Math.floor(now / 1000),
+        "Codex Desktop",
+        "subagent",
+        '{"subagent":{"thread_spawn":{"parent_thread_id":"desk-thread-1"}}}',
+      );
+      db.close();
+
+      const sessions = collectCodexSessions(now, 5);
+      assert.equal(sessions.length, 1);
+      assert.equal(sessions[0].sessionTitle, "桌面端主任务");
+      const target = getLocalTarget(sessions[0].sessionId);
+      assert.equal(target?.sessionUrl, "codex://threads/desk-thread-1");
+      assert.equal(target?.resumeCmd, "codex resume desk-thread-1");
+    } finally {
+      process.env.CODEX_HOME = prev;
+      fs.rmSync(deskHome, { recursive: true, force: true });
+    }
+  });
+
   it("returns nothing when the state db is absent", () => {
     const emptyHome = makeTempDir("kanshan-codex-empty-");
     const prev = process.env.CODEX_HOME;
@@ -255,6 +312,40 @@ describe("generic directory watcher adapter", () => {
     assert.match(sessions[0].sessionTitle, /MyCustomAgent/);
     assert.ok(!sessions[0].sessionTitle.includes("auth"));
   });
+  it("supports sessionUrlTemplate from .kanshan-bridge.json for arbitrary tools", () => {
+    const cfgHome = makeTempDir("kanshan-bridge-cfg-");
+    const agentLogs = path.join(cfgHome, "logs");
+    fs.mkdirSync(agentLogs, { recursive: true });
+    fs.writeFileSync(path.join(agentLogs, "sess-42.jsonl"), '{"ok":true}\n');
+    fs.writeFileSync(
+      path.join(cfgHome, ".kanshan-bridge.json"),
+      JSON.stringify({
+        watchers: [
+          {
+            name: "SecondExampleIDE",
+            dir: agentLogs,
+            sessionUrlTemplate: "http://127.0.0.1:30141/?session={id}",
+          },
+        ],
+      }),
+    );
+    try {
+      const rules = loadCustomWatchRules([], cfgHome);
+      assert.equal(rules.length, 1);
+      assert.equal(rules[0].sessionUrlTemplate, "http://127.0.0.1:30141/?session={id}");
+
+      const sessions = collectGenericDirectorySessions(Date.now(), rules, false);
+      assert.equal(sessions.length, 1);
+      assert.equal(sessions[0].localHints?.canOpenSessionUrl, true);
+      assert.equal(sessions[0].localHints?.sessionUrlLabel, "SecondExampleIDE");
+      assert.equal(
+        getLocalTarget(sessions[0].sessionId)?.sessionUrl,
+        "http://127.0.0.1:30141/?session=sess-42",
+      );
+    } finally {
+      fs.rmSync(cfgHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("local loopback action server", () => {
@@ -292,5 +383,43 @@ describe("local loopback action server", () => {
       headers: { Origin: "https://evil.example" },
     });
     assert.equal(evilResp.status, 403);
+  });
+
+  it("validates sessionUrl schemes and app existence at runtime and rejects unregistered schemes", async () => {
+    const httpHints = registerLocalTarget({
+      sessionId: "custom:http-workbench",
+      source: "mcp-custom",
+      sessionUrl: "http://127.0.0.1:30141/?session=abc",
+      sessionUrlLabel: "Workbench",
+      appName: "NoSuchFakeApp123",
+      appLabel: "FakeApp",
+    });
+    assert.equal(httpHints.canOpenSessionUrl, true);
+    assert.equal(httpHints.sessionUrlLabel, "Workbench");
+    assert.equal(httpHints.canFocusApp, false);
+
+    const fakeSchemeHints = registerLocalTarget({
+      sessionId: "custom:fake-scheme",
+      source: "mcp-custom",
+      sessionUrl: "nonexistent-fake-scheme://thread/1",
+      sessionUrlLabel: "FakeSchemeGUI",
+      appName: "NoSuchFakeApp123",
+      appLabel: "FakeApp",
+    });
+    assert.equal(fakeSchemeHints.canOpenSessionUrl, false);
+    assert.equal(fakeSchemeHints.sessionUrlLabel, undefined);
+    assert.equal(fakeSchemeHints.canFocusApp, false);
+
+    const rejectResp = await fetch("http://127.0.0.1:47991/action", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://agentpet.4dgames.space",
+      },
+      body: JSON.stringify({ sessionId: "custom:fake-scheme", action: "open_session_url" }),
+    });
+    assert.equal(rejectResp.status, 400);
+    const rejectBody = (await rejectResp.json()) as { ok: boolean; message: string };
+    assert.equal(rejectBody.ok, false);
   });
 });

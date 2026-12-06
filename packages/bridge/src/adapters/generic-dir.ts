@@ -12,6 +12,8 @@ import { registerLocalTarget } from "../local-actions.ts";
 export interface DirectoryWatchRule {
   name: string;
   dir: string;
+  /** Optional deep-link template such as "cursor://file/{cwd}" or "mytool://session/{id}" */
+  sessionUrlTemplate?: string;
 }
 
 const EXTRA_AGENT_PRESETS: DirectoryWatchRule[] = [
@@ -43,13 +45,17 @@ export function loadCustomWatchRules(argv: string[], homeDir = os.homedir()): Di
   if (fs.existsSync(configPath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(configPath, "utf8")) as {
-        watchers?: Array<{ name?: string; dir?: string }>;
+        watchers?: Array<{ name?: string; dir?: string; sessionUrlTemplate?: string }>;
       };
       for (const w of parsed.watchers ?? []) {
         if (typeof w.name === "string" && typeof w.dir === "string" && w.name.trim() && w.dir.trim()) {
           rules.push({
             name: redactText(w.name.trim(), 24),
             dir: path.resolve(w.dir.trim().replace(/^~(?=\/|$)/, homeDir)),
+            sessionUrlTemplate:
+              typeof w.sessionUrlTemplate === "string" && w.sessionUrlTemplate.trim()
+                ? w.sessionUrlTemplate.trim()
+                : undefined,
           });
         }
       }
@@ -122,10 +128,20 @@ export function collectGenericDirectorySessions(
       : redactText(`${rule.name} ${baseRaw}`, 32);
     const state: KanshanSession["state"] = ageMs < 90_000 ? "working" : ageMs < 10 * 60_000 ? "thinking" : "idle";
     const sessionId = `custom-${rule.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${baseRaw.slice(0, 12)}`;
+    const targetDir = path.dirname(latest.filePath);
+    const sessionUrl = rule.sessionUrlTemplate
+      ? rule.sessionUrlTemplate
+          .replace(/\{id\}/g, encodeURIComponent(baseRaw))
+          .replace(/\{cwd\}/g, encodeURI(targetDir))
+      : rule.name === "Cursor"
+        ? `cursor://file${targetDir}`
+        : undefined;
     const localHints = registerLocalTarget({
       sessionId,
       source: "mcp-custom",
-      cwd: path.dirname(latest.filePath),
+      cwd: targetDir,
+      sessionUrl,
+      sessionUrlLabel: rule.name,
       appName: rule.name === "Cursor" ? "Cursor" : undefined,
       appLabel: rule.name,
     });

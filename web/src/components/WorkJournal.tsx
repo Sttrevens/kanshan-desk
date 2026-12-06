@@ -10,10 +10,16 @@ import { COPY } from "../copy.ts";
 interface WorkJournalProps {
   progression: ProgressionSummary;
   journal: JournalEntry[];
+  canResetDemo?: boolean;
   onResetDemo: () => void;
 }
 
-export function WorkJournal({ progression, journal, onResetDemo }: WorkJournalProps) {
+export function WorkJournal({
+  progression,
+  journal,
+  canResetDemo = true,
+  onResetDemo,
+}: WorkJournalProps) {
   return (
     <>
       <div>
@@ -76,12 +82,14 @@ export function WorkJournal({ progression, journal, onResetDemo }: WorkJournalPr
         )}
       </div>
 
-      <div className="detail-section">
-        <button type="button" className="ghost-btn" onClick={onResetDemo}>
-          <RotateCcw size={13} />
-          <span>{COPY.journalResetDemo}</span>
-        </button>
-      </div>
+      {canResetDemo && (
+        <div className="detail-section">
+          <button type="button" className="ghost-btn" onClick={onResetDemo}>
+            <RotateCcw size={13} />
+            <span>{COPY.journalResetDemo}</span>
+          </button>
+        </div>
+      )}
     </>
   );
 }

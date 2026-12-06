@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpen,
-  CheckCircle2,
   Cpu,
   LogIn,
   LogOut,
@@ -71,6 +70,8 @@ export function App() {
   const sessions = room?.sessions ?? [];
   const selectedId = selectedSessionId ?? sessions[0]?.sessionId ?? null;
   const isBridgeLive = Boolean(room?.bridgeConnectedAt && Date.now() - room.bridgeConnectedAt < 120_000);
+  const isPureDemoRoom =
+    roomId === "public-demo" && !isBridgeLive && sessions.length > 0 && sessions.every((s) => s.isDemo);
 
   // Latest state refs for smooth 60fps requestAnimationFrame loop
   const renderStateRef = useRef({
@@ -258,23 +259,6 @@ export function App() {
       sessionId: target.sessionId,
       model: "zhida-fast-1p5",
     });
-  };
-
-  const handleSimulateComplete = async () => {
-    const target = sessions.find((s) => s.sessionId === selectedId) ?? sessions[0];
-    if (!target) return;
-    setSelectedSessionId(target.sessionId);
-    await sendEvent({
-      source: target.source,
-      sessionId: target.sessionId,
-      sessionTitle: target.sessionTitle,
-      projectName: target.projectName,
-      type: "task_completed",
-      status: "complete",
-      summary: "已完成本轮任务并通过校验，结算 6.4k tokens",
-      tokensDelta: 6400,
-    });
-    engineRef.current?.triggerPoke(target.sessionId, "本轮交付完成，经验值与咖啡豆已到账");
   };
 
   const togglePetMode = (nextPet: boolean) => {
@@ -472,24 +456,17 @@ export function App() {
                 <span>{COPY.dispatchAction}</span>
               </button>
             </form>
-            <button
-              type="button"
-              className="ghost-btn"
-              onClick={handleSimulateError}
-              disabled={busyAction}
-            >
-              <AlertTriangle size={13} />
-              <span>{COPY.dispatchQuickError}</span>
-            </button>
-            <button
-              type="button"
-              className="ghost-btn"
-              onClick={handleSimulateComplete}
-              disabled={busyAction}
-            >
-              <CheckCircle2 size={13} />
-              <span>{COPY.dispatchQuickComplete}</span>
-            </button>
+            {isPureDemoRoom && (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={handleSimulateError}
+                disabled={busyAction}
+              >
+                <AlertTriangle size={13} />
+                <span>{COPY.dispatchQuickError}</span>
+              </button>
+            )}
           </div>
 
           {notice && (
@@ -543,6 +520,7 @@ export function App() {
             <WorkJournal
               progression={progression}
               journal={room?.journal ?? []}
+              canResetDemo={roomId === "public-demo"}
               onResetDemo={() => interact({ action: "reset_demo" })}
             />
           )}

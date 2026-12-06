@@ -18,8 +18,8 @@ export const COPY = {
 
   dispatchPlaceholder: "给刘看山派个知乎调研或排错任务",
   dispatchAction: "派给看山",
-  dispatchQuickError: "模拟报错并查知乎",
-  dispatchQuickComplete: "模拟完工结算",
+  dispatchQuickError: "体验报错排错",
+  dispatchQuickComplete: "完工结算",
 
   inspectorClose: "收起",
   inspectorPoke: "戳一下",

@@ -74,10 +74,13 @@ export interface SessionTraceStep {
 }
 
 export interface SessionLocalHints {
+  canOpenSessionUrl?: boolean;
+  sessionUrlLabel?: string;
   canFocusApp?: boolean;
   canOpenFolder?: boolean;
   canResumeTerminal?: boolean;
   appLabel?: string;
+  editorLabel?: string;
 }
 
 export interface KanshanSession {

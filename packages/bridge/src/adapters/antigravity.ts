@@ -68,7 +68,14 @@ export function collectAntigravitySessions(now = Date.now(), limit = 2): Kanshan
                 : "";
 
           if (stepType === "USER_INPUT" && content) {
-            const clean = redactText(content, 100);
+            const stripped = content
+              .replace(/<\/?USER_REQUEST>/gi, " ")
+              .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
+              .replace(/@\[[^\]]+\]/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+            if (!stripped) continue;
+            const clean = redactText(stripped, 100);
             currentTask = clean;
             steps.push({ id: `agy-${i}`, timestamp: ts, kind: "user", label: "指令", detail: clean });
           } else if (Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0) {

@@ -26,10 +26,13 @@ const LOCAL_BRIDGE_URL = "http://127.0.0.1:47891";
 
 interface LocalBridgeTarget {
   sessionId: string;
+  canOpenSessionUrl?: boolean;
+  sessionUrlLabel?: string;
   canFocusApp?: boolean;
   canOpenFolder?: boolean;
   canResumeTerminal?: boolean;
   appLabel?: string;
+  editorLabel?: string;
   hasResumeCmd?: boolean;
 }
 
@@ -113,7 +116,7 @@ export function SessionInspector({
 
   const triggerLocalAction = async (
     sessionId: string,
-    action: "focus_app" | "open_folder" | "open_editor" | "resume_terminal",
+    action: "open_session_url" | "focus_app" | "open_folder" | "open_editor" | "resume_terminal",
   ) => {
     setJumpBusy(true);
     setJumpFeedback(null);
@@ -153,9 +156,11 @@ export function SessionInspector({
   if (detailOpen && selected) {
     const meta = SOURCE_META[selected.source];
     const localTarget = localTargets[selected.sessionId];
+    const canSessionUrl = Boolean(localTarget?.canOpenSessionUrl);
     const canFocus = Boolean(localTarget?.canFocusApp);
     const canFolder = Boolean(localTarget?.canOpenFolder);
     const canResume = Boolean(localTarget?.canResumeTerminal);
+    const hasExactSessionJump = canSessionUrl || canResume;
     const steps = selected.recentSteps ?? [];
 
     return (
@@ -198,21 +203,32 @@ export function SessionInspector({
           {localOnline && localTarget ? (
             <>
               <div className="action-row">
-                {canResume && (
+                {canSessionUrl && (
                   <button
                     type="button"
                     className="primary-btn"
                     disabled={jumpBusy}
+                    onClick={() => triggerLocalAction(selected.sessionId, "open_session_url")}
+                  >
+                    <SquareArrowOutUpRight size={13} />
+                    <span>在 {localTarget.sessionUrlLabel || "客户端"} 打开此会话</span>
+                  </button>
+                )}
+                {canResume && (
+                  <button
+                    type="button"
+                    className={canSessionUrl ? "ghost-btn" : "primary-btn"}
+                    disabled={jumpBusy}
                     onClick={() => triggerLocalAction(selected.sessionId, "resume_terminal")}
                   >
                     <Terminal size={13} />
-                    <span>继续此会话</span>
+                    <span>{canSessionUrl ? "终端继续" : "终端继续此会话"}</span>
                   </button>
                 )}
-                {canFocus && (
+                {!hasExactSessionJump && canFocus && (
                   <button
                     type="button"
-                    className={canResume ? "ghost-btn" : "primary-btn"}
+                    className="primary-btn"
                     disabled={jumpBusy}
                     onClick={() => triggerLocalAction(selected.sessionId, "focus_app")}
                   >
@@ -225,10 +241,21 @@ export function SessionInspector({
                     type="button"
                     className="ghost-btn"
                     disabled={jumpBusy}
-                    onClick={() => triggerLocalAction(selected.sessionId, "open_editor")}
+                    onClick={() => triggerLocalAction(selected.sessionId, "open_folder")}
                   >
                     <FolderOpen size={13} />
-                    <span>打开项目</span>
+                    <span>Finder 打开</span>
+                  </button>
+                )}
+                {canFolder && localTarget.editorLabel && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    disabled={jumpBusy}
+                    onClick={() => triggerLocalAction(selected.sessionId, "open_editor")}
+                  >
+                    <SquareArrowOutUpRight size={13} />
+                    <span>{localTarget.editorLabel} 打开</span>
                   </button>
                 )}
                 {canResume && (
@@ -243,17 +270,17 @@ export function SessionInspector({
                   </button>
                 )}
               </div>
-              {!canResume && canFocus && (
+              {!hasExactSessionJump && canFocus && (
                 <p className="panel-sub" style={{ fontSize: 11, marginTop: 6 }}>
-                  {localTarget.appLabel || "该桌面端"}未开放单会话直达协议，点击将唤起应用窗口。
+                  {localTarget.appLabel || "该桌面端"}未开放单会话深链协议，点击将唤起应用窗口。
                 </p>
               )}
             </>
           ) : (
             <p className="panel-sub" style={{ fontSize: 12 }}>
               {selected.isDemo
-                ? "当前为演示会话；在「接入本机」跑起 bridge 后，可在此一键切回真实窗口、打开项目或终端恢复会话。"
-                : "本机跳转服务（127.0.0.1:47891）未在当前电脑运行；更新并重启本地 bridge 即可启用一键跳转。"}
+                ? "当前为演示会话；在「接入本机」运行 bridge 后，可直接跳转原会话窗口、打开项目或终端恢复。"
+                : "本机跳转服务（127.0.0.1:47891）未在当前电脑运行；更新并重启本地 bridge 后可启用跳转。"}
             </p>
           )}
           {jumpFeedback && <div className="feedback-banner" style={{ fontSize: 12 }}>{jumpFeedback}</div>}

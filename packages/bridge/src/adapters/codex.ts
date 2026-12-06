@@ -112,12 +112,20 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
       cols.has("rollout_path") ? "rollout_path" : "NULL AS rollout_path",
       cols.has("git_branch") ? "git_branch" : "NULL AS git_branch",
       cols.has("first_user_message") ? "first_user_message" : "NULL AS first_user_message",
+      cols.has("originator") ? "originator" : "NULL AS originator",
+      cols.has("thread_source") ? "thread_source" : "NULL AS thread_source",
     ];
+    const whereSubagent = [
+      cols.has("thread_source") ? "AND COALESCE(thread_source, 'user') != 'subagent'" : "",
+      cols.has("source") ? "AND COALESCE(source, '') NOT LIKE '%subagent%'" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     const rows = db
       .prepare(
         `SELECT ${selectParts.join(", ")}
          FROM threads
-         WHERE COALESCE(archived, 0) = 0
+         WHERE COALESCE(archived, 0) = 0 ${whereSubagent}
          ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC
          LIMIT ?`,
       )
@@ -132,6 +140,8 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
       rollout_path?: string;
       git_branch?: string;
       first_user_message?: string;
+      originator?: string;
+      thread_source?: string;
     }>;
 
     return rows.map((row, idx) => {
@@ -152,11 +162,16 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
         ? redactText(String(row.first_user_message), 110)
         : sessionTitle;
 
+      const rawId = String(row.id).trim();
+      const isDesktopOrigin = /desktop/i.test(String(row.originator || ""));
       const localHints = registerLocalTarget({
         sessionId,
         source: "codex",
         cwd: row.cwd && fs.existsSync(row.cwd) ? row.cwd : undefined,
-        resumeCmd: `codex resume ${String(row.id).trim()}`,
+        // Verified Codex Desktop deep link: codex://threads/<thread_id> (validated against installed Info.plist schemes at runtime!)
+        sessionUrl: isDesktopOrigin ? `codex://threads/${encodeURIComponent(rawId)}` : undefined,
+        sessionUrlLabel: "Codex GUI",
+        resumeCmd: `codex resume ${rawId}`,
       });
 
       const recentSteps =

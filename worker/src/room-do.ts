@@ -345,11 +345,18 @@ export class OfficeRoom {
         localHints:
           s.localHints && typeof s.localHints === "object"
             ? {
+                canOpenSessionUrl: Boolean(s.localHints.canOpenSessionUrl),
+                sessionUrlLabel: s.localHints.sessionUrlLabel
+                  ? redactText(String(s.localHints.sessionUrlLabel), 24)
+                  : undefined,
                 canFocusApp: Boolean(s.localHints.canFocusApp),
                 canOpenFolder: Boolean(s.localHints.canOpenFolder),
                 canResumeTerminal: Boolean(s.localHints.canResumeTerminal),
                 appLabel: s.localHints.appLabel
                   ? redactText(String(s.localHints.appLabel), 24)
+                  : undefined,
+                editorLabel: s.localHints.editorLabel
+                  ? redactText(String(s.localHints.editorLabel), 24)
                   : undefined,
               }
             : undefined,
