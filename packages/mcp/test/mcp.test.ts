@@ -12,11 +12,12 @@ interface Recorded {
   upserts: Array<{ roomId: string; theme: ThemePack; activate: boolean }>;
   activations: Array<{ roomId: string; themeId: string }>;
   events: Array<{ roomId: string; event: Partial<AgentEvent> }>;
+  uploads: Array<{ roomId: string; mimeType: string; name?: string }>;
   stateCalls: string[];
 }
 
 function makeBridge(fail = false): { bridge: McpRoomBridge; calls: Recorded } {
-  const calls: Recorded = { upserts: [], activations: [], events: [], stateCalls: [] };
+  const calls: Recorded = { upserts: [], activations: [], events: [], uploads: [], stateCalls: [] };
   const guard = () => {
     if (fail) throw new Error("bridge offline");
     return { ok: true };
@@ -38,6 +39,11 @@ function makeBridge(fail = false): { bridge: McpRoomBridge; calls: Recorded } {
     reportEvent: async (roomId, event) => {
       calls.events.push({ roomId, event });
       return guard();
+    },
+    uploadBackdrop: async (roomId, input) => {
+      calls.uploads.push({ roomId, mimeType: input.mimeType, name: input.name });
+      guard();
+      return { ok: true, assetId: "test-1", backdropUrl: `/api/rooms/${roomId}/assets/test-1` };
     },
   };
   return { bridge, calls };
@@ -67,7 +73,7 @@ describe("MCP JSON-RPC handler", () => {
     assert.equal(res, null);
   });
 
-  it("tools/list exposes all six tools", async () => {
+  it("tools/list exposes all seven tools", async () => {
     const { bridge } = makeBridge();
     const res = await handleMcpJsonRpc({ id: 2, method: "tools/list" }, bridge);
     assert.ok(res);
@@ -80,21 +86,64 @@ describe("MCP JSON-RPC handler", () => {
         "get_theme_schema",
         "report_agent_event",
         "switch_theme",
+        "upload_theme_backdrop",
         "upsert_theme_pack",
       ],
     );
   });
 
-  it("get_theme_schema returns schema plus builtin examples", async () => {
+  it("get_theme_schema returns schema, workflow, dioramaPromptTemplate and builtin examples", async () => {
     const { bridge } = makeBridge();
     const res = await handleMcpJsonRpc(
       { id: 3, method: "tools/call", params: { name: "get_theme_schema", arguments: {} } },
       bridge,
     );
-    const parsed = JSON.parse(textOf(res)) as { schema: { type: string }; examples: ThemePack[] };
+    const parsed = JSON.parse(textOf(res)) as {
+      schema: { type: string };
+      workflow: string[];
+      dioramaPromptTemplate: string;
+      examples: ThemePack[];
+    };
     assert.equal(parsed.schema.type, "object");
+    assert.equal(parsed.workflow.length, 4);
+    assert.ok(parsed.dioramaPromptTemplate.includes("2.5D"));
+    assert.ok(parsed.examples.length >= 4);
     assert.ok(parsed.examples.some((t) => t.id === "office-zhihu"));
     assert.ok(parsed.examples.some((t) => t.id === "rpg-arctic"));
+    assert.ok(parsed.examples.some((t) => t.id === "ramen-kyoto"));
+    assert.ok(parsed.examples.some((t) => t.id === "starship-bridge"));
+  });
+
+  it("upload_theme_backdrop validates mimeType and returns backdropUrl", async () => {
+    const { bridge, calls } = makeBridge();
+    const res = await handleMcpJsonRpc(
+      {
+        id: 31,
+        method: "tools/call",
+        params: {
+          name: "upload_theme_backdrop",
+          arguments: { roomId: "r-up", dataBase64: "AQID", mimeType: "image/jpeg", name: "ramen" },
+        },
+      },
+      bridge,
+    );
+    const parsed = JSON.parse(textOf(res)) as { ok: boolean; backdropUrl: string };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.backdropUrl, "/api/rooms/r-up/assets/test-1");
+    assert.equal(calls.uploads.length, 1);
+
+    const bad = await handleMcpJsonRpc(
+      {
+        id: 32,
+        method: "tools/call",
+        params: {
+          name: "upload_theme_backdrop",
+          arguments: { dataBase64: "AQID", mimeType: "image/svg+xml" },
+        },
+      },
+      bridge,
+    );
+    assert.equal((bad?.result as { isError?: boolean }).isError, true);
   });
 
   it("upsert_theme_pack validates, stamps mcp creator and defaults activate=true", async () => {

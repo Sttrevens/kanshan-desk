@@ -188,6 +188,11 @@ export default {
         request.method === "POST" ? "POST" : "GET",
         body,
       );
+      if (request.method === "GET" && subpath.startsWith("/assets/") && resp.ok) {
+        const headers = new Headers(resp.headers);
+        headers.set("Access-Control-Allow-Origin", "*");
+        return new Response(resp.body, { status: resp.status, headers });
+      }
       const data = await resp.json();
       return jsonResponse(data, resp.status);
     }
@@ -214,6 +219,13 @@ export default {
             (await callRoom(env, rid, "/themes/activate", "POST", { themeId })).json(),
           reportEvent: async (rid, event) =>
             (await callRoom(env, rid, "/events", "POST", { event })).json(),
+          uploadBackdrop: async (rid, input) =>
+            (await callRoom(env, rid, "/assets", "POST", input)).json() as Promise<{
+              ok: boolean;
+              assetId?: string;
+              backdropUrl?: string;
+              error?: string;
+            }>,
         },
         defaultRoom,
       );

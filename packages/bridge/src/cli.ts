@@ -44,7 +44,7 @@ function parseArg(flag: string, fallback: string): string {
 }
 
 async function runCli(): Promise<void> {
-  const server = parseArg("--server", process.env.KANSHAN_SERVER_URL || "https://kanshan.4dgames.space").replace(/\/$/, "");
+  const server = parseArg("--server", process.env.KANSHAN_SERVER_URL || "https://agentpet.4dgames.space").replace(/\/$/, "");
   const room = parseArg("--room", process.env.KANSHAN_ROOM_ID || "public-demo");
   const once = process.argv.includes("--once");
   const dryRun = process.argv.includes("--dry-run");

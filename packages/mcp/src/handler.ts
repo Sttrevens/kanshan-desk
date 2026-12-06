@@ -1,5 +1,7 @@
 import {
   BUILTIN_THEMES,
+  DIORAMA_PROMPT_TEMPLATE,
+  MCP_THEME_WORKFLOW_STEPS,
   THEME_PACK_JSON_SCHEMA,
   synthesizeThemeFromPrompt,
   validateThemePack,
@@ -12,6 +14,10 @@ export interface McpRoomBridge {
   upsertTheme: (roomId: string, theme: ThemePack, activate: boolean) => Promise<unknown>;
   activateTheme: (roomId: string, themeId: string) => Promise<unknown>;
   reportEvent: (roomId: string, event: Partial<AgentEvent>) => Promise<unknown>;
+  uploadBackdrop?: (
+    roomId: string,
+    input: { dataBase64: string; mimeType: string; name?: string },
+  ) => Promise<{ ok: boolean; assetId?: string; backdropUrl?: string; error?: string }>;
 }
 
 export interface JsonRpcRequest {
@@ -32,10 +38,28 @@ export const MCP_TOOLS = [
   {
     name: "get_theme_schema",
     description:
-      "获取看山工位（KanShan Desk）的结构化主题包 JSON Schema 及内置示例，供 AI 生成自定义陪伴主题。",
+      "获取看山工位（KanShan Desk）的结构化主题包 JSON Schema、2.5D 微缩场景生图提示词模板（dioramaPromptTemplate）与 4 步创建工作流。",
     inputSchema: {
       type: "object",
       properties: {},
+    },
+  },
+  {
+    name: "upload_theme_backdrop",
+    description:
+      "将外部 AI 按 dioramaPromptTemplate 生成的 16:9 2.5D 房间底图（base64 JPEG/PNG/WebP，≤450KB）上传至当前房间资产空间，返回可直接填入 upsert_theme_pack.backdropImage 的 URL。",
+    inputSchema: {
+      type: "object",
+      required: ["dataBase64", "mimeType"],
+      properties: {
+        roomId: { type: "string", description: "房间 ID，默认 public-demo" },
+        dataBase64: { type: "string", description: "不含 data URL 前缀的纯 base64 图片字节" },
+        mimeType: {
+          type: "string",
+          enum: ["image/jpeg", "image/png", "image/webp"],
+        },
+        name: { type: "string", description: "可选短文件名标识" },
+      },
     },
   },
   {
@@ -177,6 +201,8 @@ export async function handleMcpJsonRpc(
                 type: "text",
                 text: JSON.stringify(
                   {
+                    workflow: MCP_THEME_WORKFLOW_STEPS,
+                    dioramaPromptTemplate: DIORAMA_PROMPT_TEMPLATE,
                     schema: THEME_PACK_JSON_SCHEMA,
                     examples: BUILTIN_THEMES,
                   },
@@ -185,6 +211,54 @@ export async function handleMcpJsonRpc(
                 ),
               },
             ],
+          },
+        };
+      }
+
+      if (toolName === "upload_theme_backdrop") {
+        if (!bridge.uploadBackdrop) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "当前连接不支持底图上传，请直接在 theme.backdropImage 中传公开 HTTPS 图片链接。" }],
+            },
+          };
+        }
+        const dataBase64 = String(args.dataBase64 || "").replace(/^data:[^;]+;base64,/, "").trim();
+        const mimeType = String(args.mimeType || "image/jpeg").trim();
+        if (!dataBase64) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { isError: true, content: [{ type: "text", text: "dataBase64 不能为空。" }] },
+          };
+        }
+        if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { isError: true, content: [{ type: "text", text: "mimeType 必须是 image/jpeg、image/png 或 image/webp。" }] },
+          };
+        }
+        const uploaded = await bridge.uploadBackdrop(roomId, {
+          dataBase64,
+          mimeType,
+          name: typeof args.name === "string" ? args.name : undefined,
+        });
+        if (!uploaded.ok) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: { isError: true, content: [{ type: "text", text: uploaded.error || "底图上传失败。" }] },
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(uploaded, null, 2) }],
           },
         };
       }

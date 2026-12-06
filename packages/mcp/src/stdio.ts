@@ -1,7 +1,7 @@
 import readline from "node:readline";
 import { handleMcpJsonRpc, type JsonRpcRequest, type McpRoomBridge } from "./handler.ts";
 
-const serverUrl = (process.env.KANSHAN_SERVER_URL || "https://kanshan.4dgames.space").replace(/\/$/, "");
+const serverUrl = (process.env.KANSHAN_SERVER_URL || "https://agentpet.4dgames.space").replace(/\/$/, "");
 const defaultRoomId = process.env.KANSHAN_ROOM_ID || "public-demo";
 
 const bridge: McpRoomBridge = {
@@ -32,6 +32,14 @@ const bridge: McpRoomBridge = {
       body: JSON.stringify({ event }),
     });
     return resp.json();
+  },
+  async uploadBackdrop(roomId, input) {
+    const resp = await fetch(`${serverUrl}/api/rooms/${encodeURIComponent(roomId)}/assets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    return (await resp.json()) as { ok: boolean; assetId?: string; backdropUrl?: string; error?: string };
   },
 };
 

@@ -23,7 +23,7 @@ export function BridgePanel({
   const [secretDraft, setSecretDraft] = useState(clientSecret);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://kanshan.4dgames.space";
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://agentpet.4dgames.space";
   const bridgeCmd = `npm run bridge -- --server ${origin} --room ${roomId}`;
 
   const copyCommand = async () => {

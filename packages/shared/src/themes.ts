@@ -185,7 +185,150 @@ export const RPG_ARCTIC_THEME: ThemePack = {
   createdBy: "builtin",
 };
 
-export const BUILTIN_THEMES: ThemePack[] = [OFFICE_ZHIHU_THEME, RPG_ARCTIC_THEME];
+export const RAMEN_KYOTO_THEME: ThemePack = {
+  id: "ramen-kyoto",
+  name: "深夜京都拉面馆",
+  tagline: "轻量热切主题：暖红纸灯笼、铜汤锅吧台与黑板知乎热榜招牌",
+  kind: "lightweight",
+  proceduralStyle: "ramen_shop",
+  backdropImage: "/themes/ramen-bg.jpg",
+  palette: {
+    pageBg: "#221814",
+    surface: "#2E201A",
+    surfaceMuted: "#3E2B22",
+    border: "#593E31",
+    ink: "#FAF3E8",
+    inkSecondary: "#CBB6A4",
+    accent: "#E86A33",
+    floorPrimary: "#4A3327",
+    floorSecondary: "#3B281E",
+    wallPrimary: "#2E2019",
+    wallTrim: "#7D4E38",
+    ambientGlow: "rgba(232, 106, 51, 0.28)",
+  },
+  zones: {
+    wallScreen: { x: 0.3721, y: 0.1647, w: 0.2551, h: 0.2016 },
+    wallScreenTitle: "今日热榜招牌",
+    desks: [
+      { x: 0.425, y: 0.575 },
+      { x: 0.575, y: 0.575 },
+      { x: 0.425, y: 0.765 },
+      { x: 0.575, y: 0.765 },
+      { x: 0.695, y: 0.645 },
+    ],
+    breakSpot: { x: 0.695, y: 0.565 },
+    loungeSpot: { x: 0.185, y: 0.725 },
+    screenWatchSpot: { x: 0.5, y: 0.465 },
+  },
+  character: {
+    accessory: "chef_headband",
+    breakItemLabel: "加块叉烧",
+    workProp: "wok",
+  },
+  copyMap: {
+    idle: "在吧台擦碗歇脚",
+    working: "大火翻炒出餐中",
+    thinking: "尝汤底调配方",
+    tool: "按单切菜备料",
+    needs_action: "喊老板确认口味",
+    error: "灶台冒烟，去知乎翻菜谱救急",
+    complete: "热腾腾端上桌",
+  },
+  pokeLines: [
+    "扶正头上的头巾，又往铜锅里加了一勺高汤。",
+    "抬头看了眼黑板上的知乎热榜，顺手记下食客新话题。",
+    "把刚擦干净的拉面碗摆回吧台，继续盯着出餐单。",
+  ],
+  createdBy: "builtin",
+};
+
+export const STARSHIP_BRIDGE_THEME: ThemePack = {
+  id: "starship-bridge",
+  name: "北极号轨道舰桥",
+  tagline: "轻量热切主题：复古未来陶瓷控制台、深空舷窗与全息热榜主屏",
+  kind: "lightweight",
+  proceduralStyle: "starship",
+  backdropImage: "/themes/starship-bg.jpg",
+  palette: {
+    pageBg: "#0E1624",
+    surface: "#152136",
+    surfaceMuted: "#1E2E4A",
+    border: "#2D456B",
+    ink: "#EDF4FF",
+    inkSecondary: "#95ADC9",
+    accent: "#38BDF8",
+    floorPrimary: "#1B2942",
+    floorSecondary: "#142034",
+    wallPrimary: "#111B2E",
+    wallTrim: "#315382",
+    ambientGlow: "rgba(56, 189, 248, 0.24)",
+  },
+  zones: {
+    wallScreen: { x: 0.3669, y: 0.1383, w: 0.2647, h: 0.2279 },
+    wallScreenTitle: "轨道热榜星图",
+    desks: [
+      { x: 0.398, y: 0.568 },
+      { x: 0.602, y: 0.568 },
+      { x: 0.398, y: 0.768 },
+      { x: 0.602, y: 0.768 },
+      { x: 0.765, y: 0.605 },
+    ],
+    breakSpot: { x: 0.765, y: 0.555 },
+    loungeSpot: { x: 0.205, y: 0.735 },
+    screenWatchSpot: { x: 0.5, y: 0.465 },
+  },
+  character: {
+    accessory: "astronaut_visor",
+    breakItemLabel: "补给能量棒",
+    workProp: "terminal",
+  },
+  copyMap: {
+    idle: "在观景窗看星云",
+    working: "校准曲速引擎参数",
+    thinking: "推演星图航线",
+    tool: "执行外舱机械臂指令",
+    needs_action: "等待舰长授权发射",
+    error: "舱段告警，连线知乎地球库排障",
+    complete: "顺利抵达目标轨道",
+  },
+  pokeLines: [
+    "敲了两下面罩，舱内重力指示灯闪了一下。",
+    "调出主屏里的知乎热榜信号，记录进航行日志。",
+    "看了一眼窗外行星弧线，顺手扶正控制台上的水杯。",
+  ],
+  createdBy: "builtin",
+};
+
+export const BUILTIN_THEMES: ThemePack[] = [
+  OFFICE_ZHIHU_THEME,
+  RPG_ARCTIC_THEME,
+  RAMEN_KYOTO_THEME,
+  STARSHIP_BRIDGE_THEME,
+];
+
+const STYLE_DEFAULTS: Partial<Record<ProceduralRoomStyle, { backdropImage: string; zones: ThemePack["zones"] }>> = {
+  office: { backdropImage: OFFICE_ZHIHU_THEME.backdropImage!, zones: OFFICE_ZHIHU_THEME.zones },
+  arctic_camp: { backdropImage: RPG_ARCTIC_THEME.backdropImage!, zones: RPG_ARCTIC_THEME.zones },
+  ramen_shop: { backdropImage: RAMEN_KYOTO_THEME.backdropImage!, zones: RAMEN_KYOTO_THEME.zones },
+  starship: { backdropImage: STARSHIP_BRIDGE_THEME.backdropImage!, zones: STARSHIP_BRIDGE_THEME.zones },
+};
+
+export const DIORAMA_PROMPT_TEMPLATE = [
+  "Generate a clean, charming 16:9 (1600x900) straight-on 2.5D 3/4 high-angle architectural cutaway diorama for theme: {{THEME_NAME}} ({{THEME_MOOD}}).",
+  "STRICT LAYOUT CONTRACT (required so animated Liu Kanshan figurines & live Zhihu wall screen align cleanly):",
+  "- Viewpoint: straight-on cozy 3/4 high-angle miniature room cutaway, soft matte tactile shading, NO characters, NO people, NO animals, NO text, NO numbers, NO watermarks.",
+  "- Upper-center back wall (x: 35% to 65%, y: 12% to 36%): one flat forward-facing blank dark-slate/navy display board frame (100% empty dark surface, zero text/icons inside) for live Zhihu Hot List overlay.",
+  "- Center floor (2x2 grid near x 42% & 60%, y 56% & 76%): 4 neat workstations/tables with chairs and clear open floor around each seat.",
+  "- Right corner (x 75% to 92%, y 34% to 64%): L-shaped beverage/break counter matching the theme.",
+  "- Bottom-left corner (x 8% to 28%, y 62% to 86%): cozy lounge/rest corner matching the theme.",
+].join("\n");
+
+export const MCP_THEME_WORKFLOW_STEPS = [
+  "1. 调用 get_theme_schema 获取 ThemePack JSON Schema 与 2.5D 微缩场景生图模板（dioramaPromptTemplate）。",
+  "2. 用任意生图模型（GPT Image / Gemini / Flux 等）按模板生成 16:9 无角色、无文字、正上方留空暗色屏幕框的 2.5D 房间底图，压缩至 450KB 以内 JPEG/WebP。",
+  "3. 调用 upload_theme_backdrop 上传 base64 底图到当前房间，获取可访问的 backdropUrl（同时可填入检测到的暗色屏幕框 wallScreen 坐标，默认自动匹配标准 2x2 构图框）。",
+  "4. 调用 upsert_theme_pack 提交包含 backdropImage、palette、character.accessory 与 copyMap 的结构化主题包 JSON，房间立刻热切换生效。",
+] as const;
 
 export const THEME_PACK_JSON_SCHEMA = {
   type: "object",
@@ -257,19 +400,21 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
     return Number.isFinite(n) ? Math.min(0.95, Math.max(0.05, n)) : fallback;
   };
 
-  const desksRaw = Array.isArray(z.desks) && z.desks.length >= 3 ? z.desks : base.zones.desks;
+  const styleDefault = STYLE_DEFAULTS[proceduralStyle];
+  const baseZones = styleDefault?.zones ?? base.zones;
+  const desksRaw = Array.isArray(z.desks) && z.desks.length >= 3 ? z.desks : baseZones.desks;
   const desks: PointNorm[] = desksRaw.slice(0, 6).map((pt, idx) => {
     const item = (pt && typeof pt === "object" ? pt : {}) as Record<string, unknown>;
-    const fb = base.zones.desks[idx % base.zones.desks.length];
+    const fb = baseZones.desks[idx % baseZones.desks.length];
     return { x: clamp01(item.x, fb.x), y: clamp01(item.y, fb.y) };
   });
 
   const wsRaw = (z.wallScreen && typeof z.wallScreen === "object" ? z.wallScreen : {}) as Record<string, unknown>;
   const wallScreen: RectNorm = {
-    x: clamp01(wsRaw.x, base.zones.wallScreen.x),
-    y: clamp01(wsRaw.y, base.zones.wallScreen.y),
-    w: Math.min(0.6, Math.max(0.25, Number(wsRaw.w) || base.zones.wallScreen.w)),
-    h: Math.min(0.35, Math.max(0.16, Number(wsRaw.h) || base.zones.wallScreen.h)),
+    x: clamp01(wsRaw.x, baseZones.wallScreen.x),
+    y: clamp01(wsRaw.y, baseZones.wallScreen.y),
+    w: Math.min(0.6, Math.max(0.24, Number(wsRaw.w) || baseZones.wallScreen.w)),
+    h: Math.min(0.35, Math.max(0.16, Number(wsRaw.h) || baseZones.wallScreen.h)),
   };
 
   const pt = (val: unknown, fb: PointNorm): PointNorm => {
@@ -305,7 +450,7 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
       typeof obj.backdropImage === "string" &&
       (obj.backdropImage.startsWith("/") || obj.backdropImage.startsWith("https://"))
         ? obj.backdropImage
-        : undefined,
+        : styleDefault?.backdropImage,
     palette: {
       pageBg: p.pageBg || base.palette.pageBg,
       surface: p.surface || base.palette.surface,
@@ -322,11 +467,11 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
     },
     zones: {
       wallScreen,
-      wallScreenTitle: String(z.wallScreenTitle ?? "知乎实时热榜").slice(0, 24),
+      wallScreenTitle: String(z.wallScreenTitle ?? baseZones.wallScreenTitle).slice(0, 24),
       desks,
-      breakSpot: pt(z.breakSpot, base.zones.breakSpot),
-      loungeSpot: pt(z.loungeSpot, base.zones.loungeSpot),
-      screenWatchSpot: pt(z.screenWatchSpot, base.zones.screenWatchSpot),
+      breakSpot: pt(z.breakSpot, baseZones.breakSpot),
+      loungeSpot: pt(z.loungeSpot, baseZones.loungeSpot),
+      screenWatchSpot: pt(z.screenWatchSpot, baseZones.screenWatchSpot),
     },
     character: {
       accessory,
@@ -357,94 +502,20 @@ export function synthesizeThemeFromPrompt(prompt: string, createdBy: "mcp" | "ai
   const lower = prompt.toLowerCase();
   if (/拉面|面馆|居酒屋|食堂|厨房|咖啡馆|茶馆|ramen|cafe/.test(lower)) {
     return {
+      ...RAMEN_KYOTO_THEME,
       id: `ramen-${Date.now().toString(36).slice(-4)}`,
-      name: prompt.trim().slice(0, 14) || "深夜知乎拉面馆",
-      tagline: "暖木吧台、蒸汽高汤锅与挂在门帘上的知乎热榜招牌",
+      name: prompt.trim().slice(0, 14) || RAMEN_KYOTO_THEME.name,
       kind: "custom",
-      proceduralStyle: "ramen_shop",
-      palette: {
-        pageBg: "#221814",
-        surface: "#2E201A",
-        surfaceMuted: "#3E2B22",
-        border: "#593E31",
-        ink: "#FAF3E8",
-        inkSecondary: "#CBB6A4",
-        accent: "#E86A33",
-        floorPrimary: "#4A3327",
-        floorSecondary: "#3B281E",
-        wallPrimary: "#2E2019",
-        wallTrim: "#7D4E38",
-        ambientGlow: "rgba(232, 106, 51, 0.28)",
-      },
-      zones: {
-        ...OFFICE_ZHIHU_THEME.zones,
-        wallScreenTitle: "今日热榜招牌",
-      },
-      character: {
-        accessory: "chef_headband",
-        breakItemLabel: "加块叉烧",
-        workProp: "wok",
-      },
-      copyMap: {
-        idle: "在吧台擦碗歇脚",
-        working: "大火翻炒出餐中",
-        thinking: "尝汤底调配方",
-        tool: "按单切菜备料",
-        needs_action: "喊老板确认口味",
-        error: "灶台冒烟，去知乎翻菜谱救急",
-        complete: "热腾腾端上桌",
-      },
-      pokeLines: [
-        "扶正头上的白头巾，又往锅里加了一勺高汤。",
-        "掀开门帘看了眼招牌上的热榜，顺手记下食客新话题。",
-      ],
       createdBy,
     };
   }
 
   if (/太空|星舰|飞船|宇宙|赛博|空间站|轨道|舰桥|space|starship|cyber/.test(lower)) {
     return {
+      ...STARSHIP_BRIDGE_THEME,
       id: `starship-${Date.now().toString(36).slice(-4)}`,
-      name: prompt.trim().slice(0, 14) || "北极号轨道舰桥",
-      tagline: "深空舷窗、全息知乎热榜星图与轨道作业舱",
+      name: prompt.trim().slice(0, 14) || STARSHIP_BRIDGE_THEME.name,
       kind: "custom",
-      proceduralStyle: "starship",
-      palette: {
-        pageBg: "#0E1624",
-        surface: "#152136",
-        surfaceMuted: "#1E2E4A",
-        border: "#2D456B",
-        ink: "#EDF4FF",
-        inkSecondary: "#95ADC9",
-        accent: "#38BDF8",
-        floorPrimary: "#1B2942",
-        floorSecondary: "#142034",
-        wallPrimary: "#111B2E",
-        wallTrim: "#315382",
-        ambientGlow: "rgba(56, 189, 248, 0.24)",
-      },
-      zones: {
-        ...OFFICE_ZHIHU_THEME.zones,
-        wallScreenTitle: "轨道热榜星图",
-      },
-      character: {
-        accessory: "astronaut_visor",
-        breakItemLabel: "补给能量棒",
-        workProp: "terminal",
-      },
-      copyMap: {
-        idle: "在观景窗看星云",
-        working: "校准曲速引擎参数",
-        thinking: "推演星图航线",
-        tool: "执行外舱机械臂指令",
-        needs_action: "等待舰长授权发射",
-        error: "舱段告警，连线知乎地球库排障",
-        complete: "顺利抵达目标轨道",
-      },
-      pokeLines: [
-        "敲了两下面罩，舱内重力指示灯闪了一下。",
-        "调出星图屏幕里的热榜信号，记录进航行日志。",
-      ],
       createdBy,
     };
   }

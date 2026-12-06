@@ -409,6 +409,49 @@ export class OfficeRoom {
       return json(this.snapshot());
     }
 
+    if (request.method === "POST" && url.pathname === "/assets") {
+      const body = (await request.json().catch(() => null)) as {
+        dataBase64?: string;
+        mimeType?: string;
+        name?: string;
+      } | null;
+      const mimeType = String(body?.mimeType || "image/jpeg");
+      const rawB64 = String(body?.dataBase64 || "").replace(/^data:[^;]+;base64,/, "").trim();
+      if (!rawB64 || !["image/jpeg", "image/png", "image/webp"].includes(mimeType)) {
+        return json({ ok: false, error: "需要合法的 JPEG/PNG/WebP base64 图片数据。" }, 400);
+      }
+      // Enforce ~450KB decoded cap (~620k base64 chars) to keep Durable Object storage light
+      if (rawB64.length > 640_000) {
+        return json({ ok: false, error: "底图过大，请压缩到 450KB 以内后再上传。" }, 413);
+      }
+      const slugPart = String(body?.name || "backdrop")
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, "-")
+        .slice(0, 18) || "backdrop";
+      const assetId = `${slugPart}-${Date.now().toString(36)}`;
+      await this.state.storage.put(`asset:${assetId}`, { mimeType, dataBase64: rawB64 });
+      return json({
+        ok: true,
+        assetId,
+        backdropUrl: `/api/rooms/${encodeURIComponent(roomId)}/assets/${encodeURIComponent(assetId)}`,
+      });
+    }
+
+    const assetMatch = request.method === "GET" && url.pathname.match(/^\/assets\/([^/]+)$/);
+    if (assetMatch) {
+      const assetId = decodeURIComponent(assetMatch[1]);
+      const stored = await this.state.storage.get<{ mimeType: string; dataBase64: string }>(`asset:${assetId}`);
+      if (!stored) return json({ error: "未找到该主题底图。" }, 404);
+      const bin = Uint8Array.from(atob(stored.dataBase64), (c) => c.charCodeAt(0));
+      return new Response(bin, {
+        status: 200,
+        headers: {
+          "Content-Type": stored.mimeType,
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+
     return json({ error: "Not found" }, 404);
   }
 }

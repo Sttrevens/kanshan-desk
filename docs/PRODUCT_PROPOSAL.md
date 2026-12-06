@@ -5,8 +5,8 @@
 | 项目 | 信息 |
 | --- | --- |
 | 作品名称 | 看山工位（KanShan Desk） |
-| 公网 Demo | <https://kanshan.4dgames.space> |
-| 迷你桌宠模式 | <https://kanshan.4dgames.space/?mode=pet> |
+| 公网 Demo | <https://agentpet.4dgames.space> |
+| 迷你桌宠模式 | <https://agentpet.4dgames.space/?mode=pet> |
 | 开源仓库 | <https://github.com/Sttrevens/kanshan-desk> |
 | 作者 | Tianjiao Wu（Sttrevens） |
 | 代码协议 | MIT（刘看山 IP 归知乎，见文末合规说明） |
@@ -19,7 +19,9 @@
 
 长任务还缺存在感。一个后台调研跑二十分钟，期间没有任何反馈，token 花了多少也不知道，完成与否要主动去问。
 
-看山工位的做法是把这些黑盒会话搬进一间可见的办公室：每个会话对应一只刘看山，状态直接映射成动作，敲键盘、托腮看文档、举牌等确认、卡在报错。墙上的大屏滚动知乎实时热榜，休息间隙抬头就能看。会话报错时，系统拿着错误上下文去查知乎搜索和直答，把排错锦囊连同原帖链接直接挂到对应工位上，省去手动检索的来回。等待和陪伴的部分交给互动：递咖啡、戳一戳、办公手账，以及可以缩成一只的迷你桌宠。
+产品身位上，看山工位对标 T3 Code 这类跨 Agent 统一交互壳，不做“再造一个新 Agent”的重投入：底层执行仍然交给用户本机已有的看山工作台、Claude Code、Codex、Antigravity 或 Pi Durable，看山工位只做它们之上的可视化陪伴层、状态观测面与知乎知识副驾驶。同时为了评委打开网页即可零安装体验，公网 Demo 内置了知乎直答派活入口与演示会话。
+
+看山工位的做法是把这些黑盒会话搬进一间可见的 2.5D 微缩办公室：每个会话对应一只刘看山，状态直接映射成动作，敲键盘、托腮看文档、举牌等确认、卡在报错。墙上的大屏滚动知乎实时热榜，休息间隙抬头就能看。会话报错时，系统拿着错误上下文去查知乎搜索和直答，把排错锦囊连同原帖链接直接挂到对应工位上，省去手动检索的来回。等待和陪伴的部分交给互动：递咖啡、戳一戳、办公手账、迷你桌宠，以及内置的四套 2.5D 切面主题（主打现代办公室 + 极地营地、深夜京都拉面馆、北极号轨道舰桥三套热切主题）。
 
 选刘看山做主角，因为它本来就是知乎社区里陪伴感最强的形象，而知乎的检索和直答能力恰好能补上报错排查这一环。两者组合后，社区内容消费和开发工作流在同一个画面里发生。
 
@@ -35,7 +37,7 @@
 
 作品有三个入口：公网 Demo、本地桥接、迷你桌宠。
 
-1. 打开 <https://kanshan.4dgames.space>，进入默认房间 public-demo。房间预置了明确标记为演示数据（isDemo）的会话，方便评委和访客直接看到完整画面，可随时一键重置。
+1. 打开 <https://agentpet.4dgames.space>，进入默认房间 public-demo。房间预置了明确标记为演示数据（isDemo）的会话，方便评委和访客直接看到完整画面，可随时一键重置。
 2. 点墙上热榜的任一话题，派一只刘看山去研究，或直接输入问题。公网 Demo 服务端已加密配置知乎开放平台凭证，评委打开即可直接体验真实知乎热榜、站内搜索与知乎直答；自部署或切换个人额度时，也可在页面填入 Access Secret（只存浏览器本地）；未配置密钥时降级为实时热榜匹配加站内检索入口，界面如实标注来源。
 3. 在本机克隆仓库并运行 `npm install && npm run bridge`。桥接每 3 秒采集一次看山工作台、Claude Code、Codex、Antigravity、Pi Durable 的本地会话，脱敏后同步进房间，真实会话替换演示会话，每个会话分到一只刘看山。
 4. 与工位互动：递咖啡触发 45 秒专注状态，戳一戳有随机小动作，报错会话收到知乎排错锦囊，交付和排错事件写进办公手账。
@@ -68,7 +70,7 @@ OfficeRoom Durable Object: 每房间一实例，事件归约 + 状态持久化
 - 前置脱敏。桥接上传前在本机执行 redactText 与 sanitizeProjectName：Bearer token、sk- / ghp- 等密钥、邮箱、家目录路径全部替换，项目路径只留最后一级目录名。Worker 入站时再脱敏一次，双重兜底。工作台适配器跳过 auth.json 等鉴权文件。
 - Pi Durable 持久任务。packages/bridge/src/durable-runner.ts 用 node:sqlite（WAL + synchronous FULL）实现崩溃可恢复的任务账本，参照 @earendil-works/pi-durable 的所有权与终态回执契约；适配器同时读取 ~/.pi/agent/sessions 的会话元数据，后台任务在工位上有自己的刘看山。
 - Cloudflare Durable Object。每个房间一个 OfficeRoom 实例，状态存 DO storage，事件写入在单实例内串行执行，避免并发写冲突。房间 ID 隔离，公网 Demo 与本地开发互不干扰。
-- Theme Pack JSON + MCP Server。主题包是带 JSON Schema 的结构化数据：配色、工位坐标、墙面大屏、配饰、七种状态的文案。validateThemePack 做边界校验，坐标钳制在 0.05 到 0.95，非法输入回退到内置默认值。MCP 暴露 6 个工具（get_theme_schema、upsert_theme_pack、generate_theme_from_prompt、switch_theme、report_agent_event、get_office_state），支持 stdio 和 /api/mcp 流式 HTTP 两种接法，任何 MCP 客户端都能直接操作房间。
+- Theme Pack JSON + MCP 四步 2.5D 主题生成工作流。画面采用轻量的三层 2.5D 方案：高角度建筑切面底图 + 像素级校准的原生 HTML 墙面大屏 + 透明 60fps Canvas 黏土质感刘看山。MCP 暴露 7 个工具（`get_theme_schema`、`upload_theme_backdrop`、`upsert_theme_pack`、`generate_theme_from_prompt`、`switch_theme`、`report_agent_event`、`get_office_state`），支持 stdio 和 `/api/mcp` 两种接法。外部 AI 只需按四步即可复现同等精致度：先调 `get_theme_schema` 拿到结构化 Schema 和锁死构图锚点的 `dioramaPromptTemplate`；用任意生图模型出 16:9 无人物无文字的切面空房间；调 `upload_theme_backdrop` 把底图存进当前房间的 Durable Object 资产路由（无需重新部署）；最后调 `upsert_theme_pack` 热切换配色、大屏框坐标、角色配饰和七种状态文案。`validateThemePack` 会对坐标和图片链接做边界校验。
 - 诚实降级。热榜依次尝试开放平台 hot_list、知乎公开实时热榜接口、本地缓存，全部失败时显示空态提示而不是编造榜单。直答失败时可选走配置的外部 LLM，再不行就用真实检索结果做摘要。每条数据带 source 字段（zhihu_open_api / zhihu_hot_live / fallback），界面标注降级原因。
 
 ## 使用的知乎开放能力及其作用

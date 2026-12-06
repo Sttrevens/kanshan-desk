@@ -1,11 +1,11 @@
 # 看山工位 KanShan Desk
 
-把本机正在跑的 AI Agent 会话搬进一间知乎刘看山办公室：每个会话对应一只在工位上干活的刘看山，墙上大屏滚动知乎实时热榜，报错时自动附上知乎检索参考。支持通过 MCP 用一句话生成并热加载整套房间主题。
+把本机正在跑的 AI Agent 会话搬进一间知乎刘看山办公室：定位类似 T3 Code 的跨 Agent 统一壳层——不造新 Agent、不抢执行权，而是站在看山工作台、Claude Code、Codex、Antigravity 与 Pi Durable 之上，提供「一个会话一只刘看山」的空间陪伴面、实时知乎热榜大屏、报错知乎排错锦囊，以及开放给任意外部 AI 的 4 步 2.5D 主题生成 MCP 工作流。
 
-KanShan Desk turns your locally running AI agent sessions into a Zhihu Liu Kanshan office: one Kanshan figurine per session, a live Zhihu hot-list wall screen, error rescue notes grounded in Zhihu search, and an MCP server that lets any AI agent generate and hot-swap the whole room theme from a single sentence.
+KanShan Desk is a T3 Code-style cross-agent companion shell over your existing coding agents (Zhihu K-Station, Claude Code, Codex, Antigravity, Pi Durable). Instead of building yet another agent runtime, it gives every active session its own Liu Kanshan figurine inside a 2.5D miniature room with a live Zhihu hot-list wall screen, Zhihu-grounded error rescue notes, and a 4-step MCP workflow so any AI can generate and hot-swap custom 2.5D diorama themes.
 
-- 公网 Demo / Live demo: <https://kanshan.4dgames.space>
-- 迷你桌宠模式 / Mini pet mode: <https://kanshan.4dgames.space/?mode=pet>
+- 公网 Demo / Live demo: <https://agentpet.4dgames.space>
+- 迷你桌宠模式 / Mini pet mode: <https://agentpet.4dgames.space/?mode=pet>
 - 产品说明计划书 / Product proposal (知乎黑客松 S3 Track 2): [docs/PRODUCT_PROPOSAL.md](docs/PRODUCT_PROPOSAL.md)
 
 ![看山工位实时办公室界面](docs/assets/preview-office.png)
@@ -47,7 +47,7 @@ npm run deploy     # npm run build && wrangler deploy
 
 ### 本地桥接 / Local bridge
 
-把本机 Agent 会话同步到房间（默认每 3 秒采集一次，目标 `https://kanshan.4dgames.space`，房间 `public-demo`）：
+把本机 Agent 会话同步到房间（默认每 3 秒采集一次，目标 `https://agentpet.4dgames.space`，房间 `public-demo`）：
 
 ```bash
 npm run bridge
@@ -82,9 +82,9 @@ npm run mcp
 
 把路径换成你的仓库位置；可选环境变量 `KANSHAN_SERVER_URL` 与 `KANSHAN_ROOM_ID` 指定目标服务器和房间，默认指向公网 Demo 的 public-demo。
 
-提供 6 个工具：`get_theme_schema`、`upsert_theme_pack`、`generate_theme_from_prompt`、`switch_theme`、`report_agent_event`、`get_office_state`。也可以直接 POST JSON-RPC 到 `https://kanshan.4dgames.space/api/mcp`。
+提供 7 个工具：`get_theme_schema`（含 2.5D 生图提示词模板与 4 步工作流）、`upload_theme_backdrop`（上传外部 AI 生成的 16:9 切面底图至房间资产路由）、`upsert_theme_pack`、`generate_theme_from_prompt`、`switch_theme`、`report_agent_event`、`get_office_state`。也可以直接 POST JSON-RPC 到 `https://agentpet.4dgames.space/api/mcp`。
 
-Six tools are exposed over stdio or streamable HTTP at `/api/mcp`. Any MCP-capable agent can report its own progress and restyle the room.
+Seven tools are exposed over stdio or streamable HTTP at `/api/mcp`. External AIs follow a 4-step workflow (`get_theme_schema` -> generate 16:9 cutaway room image with any image model -> `upload_theme_backdrop` -> `upsert_theme_pack`) to build and hot-swap new 2.5D diorama themes without redeploying.
 
 ### 知乎开放平台密钥 / Zhihu Access Secret
 

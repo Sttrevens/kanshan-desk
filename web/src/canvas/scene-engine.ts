@@ -34,6 +34,8 @@ export class DioramaSceneEngine {
     if (typeof Image !== "undefined") {
       this.preload("/themes/office-bg.jpg");
       this.preload("/themes/rpg-bg.jpg");
+      this.preload("/themes/ramen-bg.jpg");
+      this.preload("/themes/starship-bg.jpg");
     }
   }
 

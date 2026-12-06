@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
-import type { ThemePack } from "../../../packages/shared/src/index.ts";
+import { MCP_THEME_WORKFLOW_STEPS, type ThemePack } from "../../../packages/shared/src/index.ts";
 import { COPY } from "../copy.ts";
 
 interface ThemeWorkshopProps {
@@ -28,13 +28,13 @@ export function ThemeWorkshop({
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://kanshan.4dgames.space";
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://agentpet.4dgames.space";
   const mcpSnippet = JSON.stringify(
     {
       mcpServers: {
         "kanshan-desk": {
-          command: "npx",
-          args: ["tsx", "packages/mcp/src/stdio.ts"],
+          command: "node",
+          args: ["--experimental-strip-types", "packages/mcp/src/stdio.ts"],
           env: {
             KANSHAN_SERVER_URL: origin,
             KANSHAN_ROOM_ID: roomId,
@@ -182,8 +182,13 @@ export function ThemeWorkshop({
         {subTab === "mcp" ? (
           <>
             <p className="panel-sub" style={{ fontSize: 12 }}>
-              把下面配置放进看山工作台、Claude Code、Codex 或 Antigravity 的 MCP 设置里，对话即可生成并热切换自定义陪伴主题。
+              外部 AI 接入后，按以下 4 步就能产出同等精致的 2.5D 微缩场景并热切到当前房间：
             </p>
+            <div className="rescue-box" style={{ gap: 5, fontSize: 12 }}>
+              {MCP_THEME_WORKFLOW_STEPS.map((step) => (
+                <div key={step}>{step}</div>
+              ))}
+            </div>
             <pre className="code-block">{mcpSnippet}</pre>
             <button type="button" className="ghost-btn" onClick={copyMcp}>
               {copied ? <Check size={13} /> : <Copy size={13} />}

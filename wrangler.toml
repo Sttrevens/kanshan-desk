@@ -19,6 +19,6 @@ tag = "v1"
 new_sqlite_classes = ["OfficeRoom"]
 
 [[routes]]
-pattern = "kanshan.4dgames.space"
+pattern = "agentpet.4dgames.space"
 custom_domain = true
 zone_name = "4dgames.space"

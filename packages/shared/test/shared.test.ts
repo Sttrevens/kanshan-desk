@@ -307,14 +307,14 @@ describe("validateThemePack", () => {
     const res = validateThemePack({
       id: "t",
       name: "t",
-      proceduralStyle: "starship",
+      proceduralStyle: "bookstore",
       backdropImage: "javascript:alert(1)",
       zones: { desks: [{ x: 5, y: -3 }, { x: 0.5, y: 0.5 }, { x: 0.2, y: 0.2 }] },
       character: { accessory: "bogus", workProp: "bogus" },
     });
     assert.equal(res.ok, true);
     if (!res.ok) return;
-    assert.equal(res.theme.proceduralStyle, "starship");
+    assert.equal(res.theme.proceduralStyle, "bookstore");
     assert.equal(res.theme.backdropImage, undefined);
     assert.equal(res.theme.zones.desks[0].x, 0.95);
     assert.equal(res.theme.zones.desks[0].y, 0.05);
