@@ -10,39 +10,44 @@ import {
 import { listDurableJobs } from "../durable-runner.ts";
 import { registerLocalTarget } from "../local-actions.ts";
 
-async function fetchPiRunningIds(baseUrl: string): Promise<Set<string>> {
+async function fetchPiWorkbenchStatus(baseUrl: string): Promise<{ online: boolean; runningIds: Set<string> }> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 900);
     const resp = await fetch(`${baseUrl}/api/agent/running`, { signal: controller.signal });
     clearTimeout(timer);
-    if (!resp.ok) return new Set();
+    if (!resp.ok) return { online: false, runningIds: new Set() };
     const data = (await resp.json()) as { running?: string[]; sessionIds?: string[] } | string[];
     const list = Array.isArray(data) ? data : data.running ?? data.sessionIds ?? [];
-    return new Set(list.map(String));
+    return { online: true, runningIds: new Set(list.map(String)) };
   } catch {
-    return new Set();
+    return { online: false, runningIds: new Set() };
   }
 }
 
-export async function collectPiDurableSessions(now = Date.now(), limit = 2): Promise<KanshanSession[]> {
+export async function collectPiDurableSessions(
+  now = Date.now(),
+  limit = 2,
+  maxIdleAgeMs = 15 * 60_000,
+): Promise<KanshanSession[]> {
   const out: KanshanSession[] = [];
 
-  // 1. Standalone KanShan Pi Durable SQLite jobs
+  // 1. Standalone KanShan Pi Durable SQLite jobs (only running/queued or very recent)
   for (const job of listDurableJobs().slice(0, 2)) {
+    const isActiveJob = job.status === "running" || job.status === "queued";
+    if (!isActiveJob && now - job.updatedAt > maxIdleAgeMs) continue;
     out.push({
       sessionId: `pi-job:${job.id.slice(0, 16)}`,
       source: "pi-durable",
       sessionTitle: redactText(job.title || "Pi Durable 后台任务", 36),
       projectName: sanitizeProjectName(job.cwd || "kanshan-durable"),
-      state:
-        job.status === "running" || job.status === "queued"
-          ? "working"
-          : job.status === "failed"
-            ? "error"
-            : job.status === "completed"
-              ? "complete"
-              : "idle",
+      state: isActiveJob
+        ? "working"
+        : job.status === "failed"
+          ? "error"
+          : job.status === "completed"
+            ? "complete"
+            : "idle",
       summary: redactText(job.summary || `持久化任务状态：${job.status}`, 100),
       tokensUsed: job.tokensUsed,
       completedTasks: job.status === "completed" ? 1 : 0,
@@ -55,9 +60,9 @@ export async function collectPiDurableSessions(now = Date.now(), limit = 2): Pro
     });
   }
 
-  // 2. Local Pi Agent / 4D Games Work sessions (read-only metadata)
+  // 2. Local Pi Agent / 4D Games Work sessions (only active/online sessions — never ghost offline ones!)
   const piWebUrl = process.env.PI_WORKBENCH_URL || "http://127.0.0.1:30141";
-  const runningIds = await fetchPiRunningIds(piWebUrl);
+  const { online: piWebOnline, runningIds } = await fetchPiWorkbenchStatus(piWebUrl);
   const piRoot = path.join(os.homedir(), ".pi", "agent", "sessions");
   if (!fs.existsSync(piRoot)) return out.slice(0, limit);
 
@@ -85,9 +90,14 @@ export async function collectPiDurableSessions(now = Date.now(), limit = 2): Pro
   walk(piRoot, 0);
   candidates.sort((a, b) => b.mtime - a.mtime);
 
-  for (const c of candidates.slice(0, limit)) {
+  for (const c of candidates.slice(0, limit * 2)) {
+    if (out.length >= limit) break;
     try {
       const sid = path.basename(c.file, ".jsonl");
+      const isRunning = runningIds.has(sid);
+      const isFresh = now - c.mtime <= maxIdleAgeMs;
+      // Skip stale exited Pi CLI logs when Pi Workbench is offline
+      if (!isRunning && !isFresh) continue;
       const lines = fs.readFileSync(c.file, "utf8").split(/\r?\n/).filter(Boolean).slice(-40);
       let cwd = path.basename(path.dirname(c.file));
       let rawCwd: string | undefined;
@@ -159,14 +169,16 @@ export async function collectPiDurableSessions(now = Date.now(), limit = 2): Pro
         }
       }
 
-      const isLive = runningIds.has(sid) || now - c.mtime < 45_000;
+      const isLive = isRunning || now - c.mtime < 45_000;
       const sessionId = `pi:${sid.slice(0, 24)}`;
+      const uuidTail = sid.split("_").pop() || sid;
       const localHints = registerLocalTarget({
         sessionId,
         source: "pi-durable",
         cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
-        openUrl: piWebUrl,
-        appLabel: "Pi 工作台",
+        openUrl: piWebOnline ? piWebUrl : undefined,
+        appLabel: piWebOnline ? "Pi 工作台" : undefined,
+        resumeCmd: `pi --session ${uuidTail}`,
       });
       out.push({
         sessionId,

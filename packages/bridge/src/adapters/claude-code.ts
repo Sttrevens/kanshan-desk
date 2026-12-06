@@ -165,8 +165,6 @@ export function collectClaudeCodeSessions(now = Date.now(), limit = 2): KanshanS
         sessionId,
         source: "claude-code",
         cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
-        appName: "Terminal",
-        appLabel: "Terminal",
         resumeCmd: `claude --resume ${rawSessionId}`,
       });
 

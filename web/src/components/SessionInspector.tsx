@@ -196,52 +196,59 @@ export function SessionInspector({
             </span>
           </div>
           {localOnline && localTarget ? (
-            <div className="action-row">
-              {canFocus && (
-                <button
-                  type="button"
-                  className="primary-btn"
-                  disabled={jumpBusy}
-                  onClick={() => triggerLocalAction(selected.sessionId, "focus_app")}
-                >
-                  <SquareArrowOutUpRight size={13} />
-                  <span>切到{localTarget.appLabel || "窗口"}</span>
-                </button>
+            <>
+              <div className="action-row">
+                {canResume && (
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    disabled={jumpBusy}
+                    onClick={() => triggerLocalAction(selected.sessionId, "resume_terminal")}
+                  >
+                    <Terminal size={13} />
+                    <span>继续此会话</span>
+                  </button>
+                )}
+                {canFocus && (
+                  <button
+                    type="button"
+                    className={canResume ? "ghost-btn" : "primary-btn"}
+                    disabled={jumpBusy}
+                    onClick={() => triggerLocalAction(selected.sessionId, "focus_app")}
+                  >
+                    <SquareArrowOutUpRight size={13} />
+                    <span>唤起 {localTarget.appLabel || "应用"}</span>
+                  </button>
+                )}
+                {canFolder && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    disabled={jumpBusy}
+                    onClick={() => triggerLocalAction(selected.sessionId, "open_editor")}
+                  >
+                    <FolderOpen size={13} />
+                    <span>打开项目</span>
+                  </button>
+                )}
+                {canResume && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    disabled={jumpBusy}
+                    onClick={() => copyResumeCommand(selected.sessionId)}
+                  >
+                    <Copy size={13} />
+                    <span>复制恢复命令</span>
+                  </button>
+                )}
+              </div>
+              {!canResume && canFocus && (
+                <p className="panel-sub" style={{ fontSize: 11, marginTop: 6 }}>
+                  {localTarget.appLabel || "该桌面端"}未开放单会话直达协议，点击将唤起应用窗口。
+                </p>
               )}
-              {canFolder && (
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  disabled={jumpBusy}
-                  onClick={() => triggerLocalAction(selected.sessionId, "open_editor")}
-                >
-                  <FolderOpen size={13} />
-                  <span>打开项目</span>
-                </button>
-              )}
-              {canResume && (
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  disabled={jumpBusy}
-                  onClick={() => triggerLocalAction(selected.sessionId, "resume_terminal")}
-                >
-                  <Terminal size={13} />
-                  <span>终端接管</span>
-                </button>
-              )}
-              {canResume && (
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  disabled={jumpBusy}
-                  onClick={() => copyResumeCommand(selected.sessionId)}
-                >
-                  <Copy size={13} />
-                  <span>复制恢复命令</span>
-                </button>
-              )}
-            </div>
+            </>
           ) : (
             <p className="panel-sub" style={{ fontSize: 12 }}>
               {selected.isDemo

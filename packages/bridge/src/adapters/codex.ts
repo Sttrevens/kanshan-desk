@@ -156,8 +156,6 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
         sessionId,
         source: "codex",
         cwd: row.cwd && fs.existsSync(row.cwd) ? row.cwd : undefined,
-        appName: "Terminal",
-        appLabel: "Terminal",
         resumeCmd: `codex resume ${String(row.id).trim()}`,
       });
 
