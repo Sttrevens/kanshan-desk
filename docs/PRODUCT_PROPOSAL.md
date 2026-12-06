@@ -35,24 +35,26 @@
 
 1. 打开 <https://agentpet.4dgames.space> 进入默认房间 `public-demo`，房间预置 5 个演示会话，随时可在工作手账里重置。
 2. 点击墙面热榜的任意话题派一只刘看山研究，或在底栏直接提问。公网服务端已加密配置知乎开放平台凭证，打开即可直接体验真实热榜、站内搜索与知乎直答；自部署或切换个人额度时，可在页面填入自己的 Access Secret（仅存浏览器本地），未填密钥时自动切到热榜匹配与知乎站内检索入口。
-3. 在本机克隆仓库并运行 `npm install && npm run bridge`，每 3 秒采集一次看山工作台、Claude Code、Codex、Antigravity 和 Pi Durable 的本地会话，脱敏后同步进房间，真实会话会自动替换演示会话。
-4. 工位互动：递咖啡触发 45 秒专注状态，戳一戳触发随机小动作，报错会话自动挂出知乎排错锦囊，交付与排错记录写入办公手账。
-5. 切到 `?mode=pet` 进入迷你桌宠模式，或运行 `npm run mcp` 把外部 Agent 接进来上报进度、热换主题。
+3. 在任意终端目录粘贴接入本机页的一行零依赖命令（Node ≥ 24），每 4 秒通过系统进程快照（`ps`）判定存活并采集知乎看山工作台、Claude Code、Codex、Antigravity、Pi Durable 以及自定义 `--watch` 目录的真实会话，脱敏后同步进房间。
+4. 工位下钻与本机跳转：点任意一只刘看山展开二级抽屉，查看最近多步工具调用轨迹与 Git 分支；本机桥接同时监听 `127.0.0.1:47891` 并扫描已安装 `.app` 的 URL Scheme，按真实能力提供 Codex GUI 深链（`codex://threads/<id>`）、终端恢复、Finder 打开、Cursor / VS Code 打开或唤起应用。
+5. 陪伴互动与知乎连接：递咖啡触发 45 秒专注状态，戳一戳触发随机小动作，报错会话直接挂出知乎排错锦囊与原讨论链接，交付与排错记录写入办公手账；登录后墙面大屏解锁「热榜 / 收藏 / 关注」三频道，切到 `?mode=pet` 可作迷你桌宠，也可通过 MCP 接入外部 Agent。
 
-本地开发验证路径：`npm run worker:dev` 起后端，`npm run dev` 起前端（5178 端口代理到本地 Worker），`npm test` 跑 64 项共享层、桥接与 MCP 单元测试。
+本地开发验证路径：`npm run worker:dev` 起后端，`npm run dev` 起前端（5178 端口代理到本地 Worker），`npm test` 跑 78 项共享层、桥接、MCP 与 OAuth 单元测试。
 
 ## 整体技术架构
 
 ```
-本机（只读采集，上传前脱敏）
-  bridge 适配器: kstation / claude-code / codex / antigravity / pi-durable
+本机（只读采集 + 进程存活门禁 + 本机回环跳转）
+  bridge 适配器: kstation / claude-code / codex / antigravity / pi-durable / generic-dir (--watch)
+  runtime-liveness: 统一 ps 进程快照，过滤已退出工具的历史残留日志
+  local-actions: 127.0.0.1:47891，扫描 Info.plist URL Scheme 与编辑器能力，原始路径不出本机
   Pi Durable 任务账本: node:sqlite WAL，崩溃可恢复
       |
-      | HTTP，默认每 3 秒同步
+      | HTTP，默认每 4 秒同步
       v
 Cloudflare Worker
-OfficeRoom Durable Object: 每房间一实例，事件归约 + 状态持久化
-知乎客户端: hot_list / zhihu_search / global_search / zhida
+OfficeRoom Durable Object: 每房间一实例，事件归约 + OAuth 会话隔离存储
+知乎客户端: hot_list / zhihu_search / global_search / zhida / OAuth (collections & followees)
 /api/mcp: JSON-RPC，MCP 工具直连
       ^
       | JSON-RPC
@@ -63,6 +65,7 @@ OfficeRoom Durable Object: 每房间一实例，事件归约 + 状态持久化
 核心工程设计：
 
 - 单向事件账本。所有会话状态变化都表达为 `AgentEvent`（涵盖 `task_started`、`thinking`、`tool_started`、`error`、`task_completed` 等 13 种事件），由纯函数 `reduceEventIntoSessions` 归约为房间快照；办公手账只追加不改写，上限 40 条。前后端共享 `packages/shared` 中的归约逻辑。
+- 统一进程存活门禁与运行时能力探测。`packages/bridge/src/runtime-liveness.ts` 每次采集先取系统进程快照（`ps`），已退出 CLI/桌面端的旧磁盘日志自动归零，避免幽灵会话；`local-actions.ts` 仅监听回环地址 `127.0.0.1:47891` 并校验 Origin，动态探测已安装应用的 `CFBundleURLSchemes` 与编辑器，让原始目录路径始终留在本机。
 - 前置脱敏。本机桥接上传前先做 `redactText` 和 `sanitizeProjectName`，替换 Bearer token、`sk-` / `ghp-` 等密钥、邮箱、家目录路径和编码目录名，项目路径只保留最后一级目录名；Worker 入站时再次脱敏，适配器跳过 `auth.json` 等鉴权文件。
 - Pi Durable 持久任务。`packages/bridge/src/durable-runner.ts` 基于 `node:sqlite`（WAL + synchronous FULL）实现崩溃可恢复的任务账本，适配 `@earendil-works/pi-durable` 的所有权与终态回执契约，并读取 `~/.pi/agent/sessions` 元数据，让长跑后台任务在工位上有独立角色。
 - Cloudflare Durable Object。每个房间对应一个独立的 `OfficeRoom` 实例，状态持久化在 DO storage，事件写入单实例串行，避免并发冲突；房间号隔离，公网演示与个人自用互不干扰。
@@ -72,7 +75,7 @@ OfficeRoom Durable Object: 每房间一实例，事件归约 + 状态持久化
 ## 使用的知乎开放能力
 
 - 知乎热榜 `developer.zhihu.com/api/v1/content/hot_list`：墙面大屏数据源，180 秒缓存，异常时回落至知乎公开热榜。
-- 站内搜索 `developer.zhihu.com/api/v1/content/zhihu_search`：报错排错锦囊与热点拆解的检索来源，返回标题、摘要、作者、赞同数并保留原帖链接。
+- 站内搜索 `developer.zhihu.com/api/v1/content/zhihu_search`：报错排错锦囊与热点整理的检索来源，返回标题、摘要、作者、赞同数并保留原帖链接。
 - 全网搜索 `developer.zhihu.com/api/v1/content/global_search`：支持 `scope=global` 补充站外线索，与站内讨论对照。
 - 知乎直答 `developer.zhihu.com/v1/chat/completions`：支持 `zhida-fast-1p5`、`zhida-agent` 和 `zhida-thinking-1p5`，分别用于快速问答、主题 JSON 生成以及报错与热点深度研判。模型生成的主题 JSON 经 `validateThemePack` 校验后生效，不合法时回落到确定性模板。
 - 知乎 OAuth 与个人频道（`openapi.zhihu.com/user`、`/api/v1/user/collections`、`/api/v1/user/followees`）：支持可选知乎登录（不拦截免登体验），登录后自动分配个人专属工位并展示知乎头像与昵称，同时在墙面大屏解锁「热榜 / 收藏 / 关注」三频道切换；OAuth Token 仅托管在服务端 Durable Object，退出或失效即清理。
