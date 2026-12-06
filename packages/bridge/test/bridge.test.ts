@@ -10,6 +10,10 @@ import {
   updateDurableJob,
 } from "../src/durable-runner.ts";
 import { collectCodexSessions } from "../src/adapters/codex.ts";
+import {
+  collectGenericDirectorySessions,
+  loadCustomWatchRules,
+} from "../src/adapters/generic-dir.ts";
 import { collectKStationSessions } from "../src/adapters/kstation.ts";
 import { sanitizeProjectName } from "../../shared/src/index.ts";
 
@@ -222,5 +226,27 @@ describe("adapter-level project name sanitization", () => {
     const pi = sanitizeProjectName("--Users-tianjiaowu-.codex-worktrees-zchef-capability-fixes-zombie-chef--");
     assert.ok(!pi.includes("tianjiaowu"));
     assert.ok(pi.length <= 36);
+  });
+});
+
+describe("generic directory watcher adapter", () => {
+  const dir = makeTempDir("kanshan-generic-watch-");
+  after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("parses --watch flags, ignores auth files, and detects arbitrary agent logs", () => {
+    fs.writeFileSync(path.join(dir, "auth.json"), '{"token":"sk-secret1234567890"}');
+    fs.writeFileSync(path.join(dir, "agent-task.jsonl"), '{"event":"working"}\n'.repeat(20));
+
+    const rules = loadCustomWatchRules(["--watch", `MyCustomAgent=${dir}`], dir);
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].name, "MyCustomAgent");
+
+    const sessions = collectGenericDirectorySessions(Date.now(), rules, false);
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0].source, "mcp-custom");
+    assert.match(sessions[0].sessionTitle, /MyCustomAgent/);
+    assert.ok(!sessions[0].sessionTitle.includes("auth"));
   });
 });

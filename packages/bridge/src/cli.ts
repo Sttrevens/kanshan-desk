@@ -2,24 +2,32 @@ import type { AgentSource, KanshanSession } from "../../shared/src/index.ts";
 import { collectAntigravitySessions } from "./adapters/antigravity.ts";
 import { collectClaudeCodeSessions } from "./adapters/claude-code.ts";
 import { collectCodexSessions } from "./adapters/codex.ts";
+import {
+  collectGenericDirectorySessions,
+  loadCustomWatchRules,
+  type DirectoryWatchRule,
+} from "./adapters/generic-dir.ts";
 import { collectKStationSessions } from "./adapters/kstation.ts";
 import { collectPiDurableSessions } from "./adapters/pi.ts";
 
-export async function collectAllLocalSessions(): Promise<{
+export async function collectAllLocalSessions(
+  customWatchers: DirectoryWatchRule[] = [],
+): Promise<{
   sessions: KanshanSession[];
   sources: AgentSource[];
 }> {
   const now = Date.now();
-  const [ks, cc, cx, agy, pi] = await Promise.all([
+  const [ks, cc, cx, agy, pi, generic] = await Promise.all([
     Promise.resolve(collectKStationSessions(now)),
     Promise.resolve(collectClaudeCodeSessions(now, 2)),
     Promise.resolve(collectCodexSessions(now, 2)),
     Promise.resolve(collectAntigravitySessions(now, 2)),
     collectPiDurableSessions(now, 2),
+    Promise.resolve(collectGenericDirectorySessions(now, customWatchers)),
   ]);
 
   // Prioritize K-Station first, then sort active sessions before idle ones
-  const combined = [...ks, ...cc, ...cx, ...agy, ...pi];
+  const combined = [...ks, ...cc, ...cx, ...agy, ...pi, ...generic];
   const score = (s: KanshanSession) => {
     const kBonus = s.source === "kstation" ? -2 : 0;
     const stateScore =
@@ -49,9 +57,10 @@ async function runCli(): Promise<void> {
   const once = process.argv.includes("--once");
   const dryRun = process.argv.includes("--dry-run");
   const intervalMs = Math.max(1500, Number(parseArg("--interval", "3000")) || 3000);
+  const customWatchers = loadCustomWatchRules(process.argv.slice(2));
 
   const tick = async () => {
-    const { sessions, sources } = await collectAllLocalSessions();
+    const { sessions, sources } = await collectAllLocalSessions(customWatchers);
     const summary = sessions
       .map((s) => `[${s.source}] ${s.sessionTitle} (${s.state}, ${s.tokensUsed} tok)`)
       .join(" | ");

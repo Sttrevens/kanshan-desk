@@ -23,6 +23,13 @@ interface WallScreenProps {
   onPickPersonalItem: (item: PersonalFeedItem) => void;
 }
 
+function rankClass(rank: number): string {
+  if (rank === 1) return "wall-rank tabular rank-1";
+  if (rank === 2) return "wall-rank tabular rank-2";
+  if (rank === 3) return "wall-rank tabular rank-3";
+  return "wall-rank tabular";
+}
+
 export function WallScreen({
   theme,
   hotList,
@@ -36,7 +43,6 @@ export function WallScreen({
 }: WallScreenProps) {
   const [channel, setChannel] = useState<WallChannel>("hot");
 
-  // Reset to hot list if user logs out
   useEffect(() => {
     if (!oauthUser && channel !== "hot") {
       setChannel("hot");
@@ -44,12 +50,7 @@ export function WallScreen({
   }, [oauthUser, channel]);
 
   const ws = theme.zones.wallScreen;
-  const sourceLabel =
-    hotList.source === "zhihu_open_api"
-      ? "官方热榜"
-      : hotList.source === "zhihu_hot_live"
-        ? "实时热榜"
-        : COPY.wallScreenSourceFallback;
+  const isLightScreen = theme.id === "office-zhihu";
 
   const switchChannel = (next: WallChannel) => {
     setChannel(next);
@@ -68,7 +69,7 @@ export function WallScreen({
 
   return (
     <section
-      className="wall-screen"
+      className={`wall-screen ${isLightScreen ? "zhihu-light" : "zhihu-dark"}`}
       aria-label={theme.zones.wallScreenTitle}
       style={{
         left: `${ws.x * 100}%`,
@@ -78,14 +79,12 @@ export function WallScreen({
       }}
     >
       <div className="wall-screen-head">
-        <div className="wall-screen-title">
-          <span className="wall-live-dot" aria-hidden="true" />
-          <span>{theme.zones.wallScreenTitle}</span>
-          {!oauthUser && <span className="wall-source-tag">{sourceLabel}</span>}
-        </div>
-        <div className="wall-screen-actions">
-          {oauthUser && (
-            <div className="wall-channel-tabs" role="tablist" aria-label="墙面大屏频道">
+        <div className="wall-head-left">
+          <span className="zhihu-mark" aria-hidden="true">
+            知
+          </span>
+          {oauthUser ? (
+            <div className="wall-channel-tabs" role="tablist" aria-label="知乎频道切换">
               <button
                 type="button"
                 role="tab"
@@ -114,18 +113,31 @@ export function WallScreen({
                 {COPY.wallTabFollowees}
               </button>
             </div>
+          ) : (
+            <div className="wall-channel-tabs">
+              <span className="wall-tab-btn active">{COPY.wallTabHot}</span>
+              <span className="wall-source-tag">
+                {hotList.source === "zhihu_open_api"
+                  ? "官方实时"
+                  : hotList.source === "zhihu_hot_live"
+                    ? "实时"
+                    : "离线"}
+              </span>
+            </div>
           )}
-          <button
-            type="button"
-            className="wall-refresh-btn"
-            onClick={handleRefresh}
-            aria-busy={isBusy}
-            disabled={isBusy}
-          >
-            <RefreshCw size={10} />
-            <span>{COPY.wallScreenRefresh}</span>
-          </button>
         </div>
+
+        <button
+          type="button"
+          className="wall-refresh-btn"
+          onClick={handleRefresh}
+          aria-busy={isBusy}
+          disabled={isBusy}
+          aria-label={COPY.wallScreenRefresh}
+          title={COPY.wallScreenRefresh}
+        >
+          <RefreshCw size={10} />
+        </button>
       </div>
 
       {channel === "hot" ? (
@@ -141,9 +153,7 @@ export function WallScreen({
                   onClick={() => onPickTopic(item)}
                   title={`点击派刘看山拆解：${item.title}`}
                 >
-                  <span className={`wall-rank tabular ${item.rank <= 3 ? "top" : ""}`}>
-                    {item.rank}
-                  </span>
+                  <span className={rankClass(item.rank)}>{item.rank}</span>
                   <span className="wall-item-title">{item.title}</span>
                   <span className="wall-item-heat tabular">{item.heatText}</span>
                 </button>
@@ -154,7 +164,7 @@ export function WallScreen({
       ) : personalItems.length === 0 ? (
         <div className="wall-screen-empty">
           {personalFeed.loading
-            ? "正在同步你的知乎内容"
+            ? "同步中"
             : personalFeed.notice || "暂无公开条目，点击刷新重试。"}
         </div>
       ) : (
@@ -167,7 +177,7 @@ export function WallScreen({
                 onClick={() => onPickPersonalItem(item)}
                 title={`${item.title} ${item.subtitle}`}
               >
-                <span className="wall-rank tabular">{idx + 1}</span>
+                <span className={rankClass(idx + 1)}>{idx + 1}</span>
                 <span className="wall-item-title">{item.title}</span>
                 <span className="wall-item-heat tabular">{item.metaText}</span>
               </button>

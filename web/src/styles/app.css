@@ -244,109 +244,154 @@
   z-index: 2;
 }
 
-/* Live Zhihu Hot List mounted directly inside the physical wall bezel */
+/* Live Zhihu Hot List mounted inside the physical wall bezel — native Zhihu visual style */
 .wall-screen {
   position: absolute;
-  border-radius: 5px;
-  background: linear-gradient(180deg, rgba(16, 24, 39, 0.95), rgba(20, 30, 48, 0.98));
-  color: #f4f7fb;
+  border-radius: 4px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 5px 8px;
-  gap: 4px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  padding: 0 7px 3px;
   z-index: 4;
 }
 
-.wall-source-tag {
-  font-size: 10px;
-  font-weight: 400;
-  color: #a8c4e8;
-  white-space: nowrap;
+.wall-screen.zhihu-light {
+  background: #ffffff;
+  color: #191b1f;
+  box-shadow: inset 0 0 0 1px rgba(18, 24, 38, 0.08);
 }
 
-.wall-screen-empty {
-  font-size: 11px;
-  color: #b7c9e2;
-  padding: 6px 2px;
+.wall-screen.zhihu-dark {
+  background: #161b26;
+  color: #edf2fa;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
 .wall-screen-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  height: 23px;
   flex-shrink: 0;
+  border-bottom: 1px solid #f0f2f7;
 }
 
-.wall-screen-title {
+.wall-screen.zhihu-dark .wall-screen-head {
+  border-bottom-color: rgba(255, 255, 255, 0.09);
+}
+
+.wall-head-left {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: clamp(10px, 1vw, 12px);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: #e6eefc;
+  min-width: 0;
+  height: 100%;
 }
 
-.wall-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #3b9eff;
-  box-shadow: 0 0 0 3px rgba(59, 158, 255, 0.25);
-}
-
-.wall-screen-actions {
-  display: flex;
+.zhihu-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 3.5px;
+  background: #0066ff;
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 700;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 1;
 }
 
 .wall-channel-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 1px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.08);
+  gap: 10px;
+  height: 100%;
+  flex-shrink: 0;
 }
 
 .wall-tab-btn {
+  position: relative;
   border: 0;
   background: transparent;
-  color: #b7c9e2;
-  font-size: 9.5px;
-  font-weight: 600;
-  padding: 1.5px 6px;
-  border-radius: 4px;
-  line-height: 1.3;
+  color: #646b7a;
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 1px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+  outline: none;
+}
+
+.wall-screen.zhihu-dark .wall-tab-btn {
+  color: #96a7c2;
 }
 
 .wall-tab-btn:hover {
-  color: #ffffff;
+  color: #0066ff;
+}
+
+.wall-tab-btn:focus-visible {
+  color: #0066ff;
 }
 
 .wall-tab-btn.active {
-  background: #0066ff;
+  color: #191b1f;
+  font-weight: 600;
+}
+
+.wall-screen.zhihu-dark .wall-tab-btn.active {
   color: #ffffff;
+}
+
+.wall-tab-btn.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: #0066ff;
+}
+
+.wall-source-tag {
+  font-size: 9.5px;
+  font-weight: 400;
+  color: #8590a6;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .wall-refresh-btn {
   border: 0;
-  background: rgba(255, 255, 255, 0.1);
-  color: #dce7fa;
-  font-size: 10px;
-  padding: 2px 7px;
-  border-radius: 6px;
+  background: transparent;
+  color: #8590a6;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  flex-shrink: 0;
+  outline: none;
 }
 
 .wall-refresh-btn:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: rgba(0, 102, 255, 0.1);
+  color: #0066ff;
+}
+
+.wall-screen-empty {
+  font-size: 10.5px;
+  color: #8590a6;
+  padding: 8px 2px;
 }
 
 .wall-hot-list {
@@ -355,53 +400,93 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
   overflow-y: auto;
   min-height: 0;
   flex: 1;
+  scrollbar-width: thin;
+}
+
+.wall-hot-list::-webkit-scrollbar {
+  width: 3px;
+}
+
+.wall-hot-list::-webkit-scrollbar-thumb {
+  background: rgba(133, 144, 166, 0.35);
+  border-radius: 99px;
 }
 
 .wall-hot-item {
   width: 100%;
   border: 0;
-  background: rgba(255, 255, 255, 0.055);
-  color: #f4f7fb;
+  border-bottom: 1px solid #f2f4f8;
+  background: transparent;
+  color: inherit;
   text-align: left;
-  padding: 3px 6px;
-  border-radius: 5px;
+  padding: 3.5px 2px;
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
   align-items: center;
   gap: 5px;
-  font-size: clamp(10px, 0.92vw, 11.5px);
-  line-height: 1.28;
+  font-size: clamp(9.5px, 0.86vw, 11px);
+  line-height: 1.3;
+  outline: none;
   transition: background-color 120ms ease;
 }
 
+.wall-screen.zhihu-dark .wall-hot-item {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+.wall-hot-list li:last-child .wall-hot-item {
+  border-bottom: 0;
+}
+
 .wall-hot-item:hover {
-  background: rgba(0, 102, 255, 0.34);
+  background: #f6f8fc;
+}
+
+.wall-screen.zhihu-dark .wall-hot-item:hover {
+  background: rgba(0, 102, 255, 0.16);
 }
 
 .wall-rank {
-  font-weight: 600;
-  color: #7db4ff;
+  font-size: 10px;
+  font-weight: 700;
+  color: #999999;
   text-align: center;
 }
 
-.wall-rank.top {
-  color: #ffb84d;
+.wall-screen.zhihu-dark .wall-rank {
+  color: #7d8da6;
+}
+
+.wall-rank.rank-1 {
+  color: #f1403c;
+}
+
+.wall-rank.rank-2 {
+  color: #ff7e29;
+}
+
+.wall-rank.rank-3 {
+  color: #ffaa00;
 }
 
 .wall-item-title {
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .wall-item-heat {
-  font-size: 10px;
-  color: #9ab0cc;
+  font-size: 9.5px;
+  color: #8590a6;
   white-space: nowrap;
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
 }
 
 .wall-screen-foot {

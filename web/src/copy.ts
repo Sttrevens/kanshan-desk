@@ -55,7 +55,7 @@ export const COPY = {
   journalResetDemo: "重置演示工位",
 
   bridgeTitle: "接入本机 Agent",
-  bridgeSubtitle: "在本机终端跑一条命令，把看山工作台、Claude Code、Codex、Antigravity 与 Pi Durable 的会话和 token 进度同步到当前房间。",
+  bridgeSubtitle: "在任意终端目录跑一条命令即可自动同步常见 Agent，也支持 --watch 自定义目录、MCP 或 HTTP 接口接入任意其他 Agent。",
   bridgeRoomLabel: "当前房间号",
   bridgeCommandNote: "每个活跃会话自动分配一只刘看山，源码和对话原文不出本机。",
   bridgeSecretTitle: "知乎 Access Secret（可选）",

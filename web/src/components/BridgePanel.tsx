@@ -24,7 +24,8 @@ export function BridgePanel({
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://agentpet.4dgames.space";
-  const bridgeCmd = `npm run bridge -- --server ${origin} --room ${roomId}`;
+  const bridgeCmd = `{ [ -d ~/.kanshan-desk ] || git clone --depth 1 https://github.com/Sttrevens/kanshan-desk.git ~/.kanshan-desk; } && node --experimental-strip-types ~/.kanshan-desk/packages/bridge/src/cli.ts --server ${origin} --room ${roomId}`;
+  const pushExample = `curl -sS -X POST ${origin}/api/rooms/${roomId}/events -H "Content-Type: application/json" -d '{"event":{"source":"mcp-custom","sessionId":"my-agent","sessionTitle":"自定义 Agent","status":"working","summary":"运行中","tokensDelta":1200}}'`;
 
   const copyCommand = async () => {
     try {
@@ -79,12 +80,20 @@ export function BridgePanel({
         </div>
         <pre className="code-block">{bridgeCmd}</pre>
         <p className="panel-sub" style={{ fontSize: 12 }}>
-          自动发现并监听：看山工作台、Claude Code、Codex、Antigravity 与 Pi Durable。{COPY.bridgeCommandNote}
+          任意终端目录直接粘贴运行（Node ≥ 24，零 npm 依赖）。自动发现知乎看山工作台、Claude Code、Codex、Antigravity、Pi Durable、Cursor、OpenCode、Windsurf、Gemini CLI；也可用 <code>--watch 名称=目录</code> 监听任意其他 Agent 日志。{COPY.bridgeCommandNote}
         </p>
         <button type="button" className="ghost-btn" onClick={copyCommand}>
           {copiedCmd ? <Check size={13} /> : <Copy size={13} />}
           <span>{copiedCmd ? "已复制命令" : "复制同步命令"}</span>
         </button>
+      </div>
+
+      <div className="detail-section">
+        <strong style={{ fontSize: 13 }}>其他 Agent 主动上报（MCP / HTTP）</strong>
+        <p className="panel-sub" style={{ fontSize: 12 }}>
+          不限工具种类：任何 Agent 都能通过 MCP 工具 <code>report_agent_event</code> 或下方单条 HTTP 接口实时上报状态。
+        </p>
+        <pre className="code-block">{pushExample}</pre>
       </div>
 
       <div className="detail-section">
