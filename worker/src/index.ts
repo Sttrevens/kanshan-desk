@@ -6,12 +6,28 @@ import {
   searchZhihuContent,
   type ZhihuEnv,
 } from "./zhihu.ts";
+import {
+  buildZhihuAuthorizeUrl,
+  exchangeZhihuOAuthCode,
+  extractCallbackAuthCode,
+  fetchZhihuOAuthUser,
+  fetchZhihuUserFeed,
+  hasZhihuOAuthConfig,
+  OAUTH_SESSION_COOKIE,
+  OAUTH_STATE_COOKIE,
+  parseCookieHeader,
+  randomTokenHex,
+  resolveOAuthRedirectUri,
+  serializeCookie,
+  type ZhihuOAuthEnv,
+  type ZhihuOAuthSessionRecord,
+} from "./oauth.ts";
 import { handleMcpJsonRpc, MCP_TOOLS, type JsonRpcRequest } from "../../packages/mcp/src/handler.ts";
 import { THEME_PACK_JSON_SCHEMA } from "../../packages/shared/src/index.ts";
 
 export { OfficeRoom };
 
-export interface Env extends ZhihuEnv {
+export interface Env extends ZhihuEnv, ZhihuOAuthEnv {
   ASSETS: Fetcher;
   OFFICE_ROOM: DurableObjectNamespace;
 }
@@ -24,14 +40,45 @@ function corsHeaders(origin = "*"): Record<string, string> {
   };
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      ...corsHeaders(),
-    },
+function jsonResponse(data: unknown, status = 200, extraHeaders?: HeadersInit): Response {
+  const headers = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    ...corsHeaders(),
   });
+  if (extraHeaders) {
+    new Headers(extraHeaders).forEach((val, key) => headers.append(key, val));
+  }
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function oauthStoreStub(env: Env): DurableObjectStub {
+  return env.OFFICE_ROOM.get(env.OFFICE_ROOM.idFromName("__oauth_sessions__"));
+}
+
+async function getOAuthSession(env: Env, sid: string | undefined): Promise<ZhihuOAuthSessionRecord | null> {
+  if (!sid) return null;
+  const resp = await oauthStoreStub(env).fetch(
+    `https://room.internal/oauth/session?sid=${encodeURIComponent(sid)}`,
+  );
+  if (!resp.ok) return null;
+  const data = (await resp.json().catch(() => null)) as { session?: ZhihuOAuthSessionRecord } | null;
+  return data?.session ?? null;
+}
+
+async function saveOAuthSession(env: Env, sid: string, session: ZhihuOAuthSessionRecord): Promise<void> {
+  await oauthStoreStub(env).fetch("https://room.internal/oauth/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sid, session }),
+  });
+}
+
+async function deleteOAuthSession(env: Env, sid: string | undefined): Promise<void> {
+  if (!sid) return;
+  await oauthStoreStub(env).fetch(
+    `https://room.internal/oauth/session?sid=${encodeURIComponent(sid)}`,
+    { method: "DELETE" },
+  );
 }
 
 function roomStub(env: Env, roomId: string): DurableObjectStub {
@@ -70,8 +117,164 @@ export default {
         ok: true,
         service: "kanshan-desk",
         hasServerZhihuSecret: Boolean(env.ZHIHU_ACCESS_SECRET),
+        hasOAuthConfig: hasZhihuOAuthConfig(env),
         mcpTools: MCP_TOOLS.map((t) => t.name),
       });
+    }
+
+    // 0. Optional Zhihu OAuth Login / Callback / Session / Logout
+    const isHttps = url.protocol === "https:";
+    const cookies = parseCookieHeader(request.headers.get("Cookie"));
+
+    if (url.pathname === "/api/oauth/me" && request.method === "GET") {
+      const configured = hasZhihuOAuthConfig(env);
+      const sid = cookies[OAUTH_SESSION_COOKIE];
+      const session = await getOAuthSession(env, sid);
+      if (!session) {
+        const extra = sid
+          ? { "Set-Cookie": serializeCookie(OAUTH_SESSION_COOKIE, "", { maxAge: 0, secure: isHttps }) }
+          : undefined;
+        return jsonResponse({ configured, authenticated: false, user: null }, 200, extra);
+      }
+      return jsonResponse({ configured, authenticated: true, user: session.user });
+    }
+
+    if (url.pathname === "/api/oauth/login" && request.method === "GET") {
+      if (!hasZhihuOAuthConfig(env)) {
+        return jsonResponse({ error: "知乎 OAuth 尚未配置，请先在服务端设置 app_id 与 app_key。" }, 503);
+      }
+      const state = randomTokenHex(16);
+      const redirectUri = resolveOAuthRedirectUri(env, request.url);
+      const authUrl = buildZhihuAuthorizeUrl({
+        appId: env.ZHIHU_OAUTH_APP_ID!.trim(),
+        redirectUri,
+        state,
+      });
+      const headers = new Headers({
+        Location: authUrl,
+        "Cache-Control": "no-store",
+      });
+      headers.append(
+        "Set-Cookie",
+        serializeCookie(OAUTH_STATE_COOKIE, state, { maxAge: 600, secure: isHttps }),
+      );
+      return new Response(null, { status: 302, headers });
+    }
+
+    if (url.pathname === "/api/oauth/callback" && request.method === "GET") {
+      const failRedirect = (reason: string) => {
+        const headers = new Headers({
+          Location: `/?oauth=error&reason=${encodeURIComponent(reason)}`,
+          "Cache-Control": "no-store",
+        });
+        headers.append(
+          "Set-Cookie",
+          serializeCookie(OAUTH_STATE_COOKIE, "", { maxAge: 0, secure: isHttps }),
+        );
+        return new Response(null, { status: 302, headers });
+      };
+
+      if (!hasZhihuOAuthConfig(env)) {
+        return failRedirect("oauth_not_configured");
+      }
+
+      const expectedState = cookies[OAUTH_STATE_COOKIE];
+      const returnedState = url.searchParams.get("state")?.trim();
+      if (!expectedState || (returnedState && returnedState !== expectedState)) {
+        return failRedirect("invalid_state");
+      }
+
+      const authCode = extractCallbackAuthCode(url.searchParams);
+      if (!authCode) {
+        return failRedirect("missing_code");
+      }
+
+      const redirectUri = resolveOAuthRedirectUri(env, request.url);
+      const tokenResult = await exchangeZhihuOAuthCode({
+        code: authCode,
+        appId: env.ZHIHU_OAUTH_APP_ID!.trim(),
+        appKey: env.ZHIHU_OAUTH_APP_KEY!.trim(),
+        redirectUri,
+      });
+      if ("error" in tokenResult) {
+        return failRedirect("token_exchange_failed");
+      }
+
+      const userResult = await fetchZhihuOAuthUser(tokenResult.accessToken);
+      if ("error" in userResult) {
+        return failRedirect("profile_fetch_failed");
+      }
+
+      const sid = randomTokenHex(24);
+      const now = Date.now();
+      await saveOAuthSession(env, sid, {
+        accessToken: tokenResult.accessToken,
+        createdAt: now,
+        expiresAt: now + tokenResult.expiresInSec * 1000,
+        user: userResult.user,
+      });
+
+      const headers = new Headers({
+        Location: `/?room=${encodeURIComponent(userResult.user.personalRoomId)}&oauth=ok`,
+        "Cache-Control": "no-store",
+      });
+      headers.append(
+        "Set-Cookie",
+        serializeCookie(OAUTH_STATE_COOKIE, "", { maxAge: 0, secure: isHttps }),
+      );
+      headers.append(
+        "Set-Cookie",
+        serializeCookie(OAUTH_SESSION_COOKIE, sid, {
+          maxAge: tokenResult.expiresInSec,
+          secure: isHttps,
+        }),
+      );
+      return new Response(null, { status: 302, headers });
+    }
+
+    if (url.pathname === "/api/oauth/logout" && request.method === "POST") {
+      const sid = cookies[OAUTH_SESSION_COOKIE];
+      await deleteOAuthSession(env, sid);
+      return jsonResponse(
+        { ok: true },
+        200,
+        {
+          "Set-Cookie": serializeCookie(OAUTH_SESSION_COOKIE, "", { maxAge: 0, secure: isHttps }),
+          "Cache-Control": "no-store",
+        },
+      );
+    }
+
+    if (url.pathname === "/api/zhihu/me/feed" && request.method === "GET") {
+      const sid = cookies[OAUTH_SESSION_COOKIE];
+      const session = await getOAuthSession(env, sid);
+      if (!session) {
+        const extra = sid
+          ? { "Set-Cookie": serializeCookie(OAUTH_SESSION_COOKIE, "", { maxAge: 0, secure: isHttps }) }
+          : undefined;
+        return jsonResponse(
+          { items: [], expired: true, notice: "请先登录知乎后再查看个人收藏与关注。" },
+          401,
+          extra,
+        );
+      }
+      const kind = url.searchParams.get("kind") === "followees" ? "followees" : "collections";
+      const secret = (overrideSecret?.trim() || env.ZHIHU_ACCESS_SECRET?.trim() || "").trim();
+      const result = await fetchZhihuUserFeed({
+        kind,
+        accessSecret: secret,
+        oauthToken: session.accessToken,
+        limit: Number(url.searchParams.get("limit") || 12),
+      });
+      if (result.expired) {
+        await deleteOAuthSession(env, sid);
+        return jsonResponse(
+          { kind, ...result },
+          401,
+          { "Set-Cookie": serializeCookie(OAUTH_SESSION_COOKIE, "", { maxAge: 0, secure: isHttps }) },
+        );
+      }
+      return jsonResponse({ kind, ...result });
     }
 
     // 1. Live Zhihu Hot List

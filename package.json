@@ -9,7 +9,7 @@
     "dev": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-strip-types --test packages/shared/test/*.test.ts packages/bridge/test/*.test.ts packages/mcp/test/*.test.ts",
+    "test": "node --experimental-strip-types --test packages/shared/test/*.test.ts packages/bridge/test/*.test.ts packages/mcp/test/*.test.ts worker/test/*.test.ts",
     "bridge": "node --experimental-strip-types packages/bridge/src/cli.ts",
     "mcp": "node --experimental-strip-types packages/mcp/src/stdio.ts",
     "worker:dev": "wrangler dev",

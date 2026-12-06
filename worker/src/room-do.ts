@@ -179,14 +179,42 @@ export class OfficeRoom {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    const roomId = url.searchParams.get("roomId") || "public-demo";
-    await this.load(roomId);
-
     const json = (data: unknown, status = 200) =>
       new Response(JSON.stringify(data), {
         status,
         headers: { "Content-Type": "application/json" },
       });
+
+    // Dedicated server-side OAuth session store (used only by __oauth_sessions__ singleton DO)
+    if (url.pathname === "/oauth/session") {
+      const sid = (url.searchParams.get("sid") || "").trim();
+      if (request.method === "GET") {
+        if (!sid) return json({ error: "missing sid" }, 400);
+        const rec = await this.state.storage.get<{ expiresAt: number }>(`oauth:${sid}`);
+        if (!rec) return json({ error: "not_found" }, 404);
+        if (Date.now() >= rec.expiresAt) {
+          await this.state.storage.delete(`oauth:${sid}`);
+          return json({ error: "expired" }, 404);
+        }
+        return json({ session: rec });
+      }
+      if (request.method === "POST") {
+        const body = (await request.json().catch(() => null)) as {
+          sid?: string;
+          session?: unknown;
+        } | null;
+        if (!body?.sid || !body.session) return json({ error: "invalid payload" }, 400);
+        await this.state.storage.put(`oauth:${body.sid}`, body.session);
+        return json({ ok: true });
+      }
+      if (request.method === "DELETE") {
+        if (sid) await this.state.storage.delete(`oauth:${sid}`);
+        return json({ ok: true });
+      }
+    }
+
+    const roomId = url.searchParams.get("roomId") || "public-demo";
+    await this.load(roomId);
 
     if (request.method === "GET" && url.pathname === "/state") {
       return json(this.snapshot());

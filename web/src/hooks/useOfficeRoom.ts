@@ -25,6 +25,38 @@ export interface HotListPayload {
   hasAccessSecret: boolean;
 }
 
+export interface OAuthUser {
+  uid: string;
+  hashId: string;
+  fullname: string;
+  avatarPath: string;
+  headline: string;
+  url: string;
+  personalRoomId: string;
+}
+
+export interface OAuthState {
+  configured: boolean;
+  authenticated: boolean;
+  user: OAuthUser | null;
+}
+
+export interface PersonalFeedItem {
+  id: string;
+  kind: "collections" | "followees";
+  title: string;
+  subtitle: string;
+  url: string;
+  metaText: string;
+}
+
+export interface PersonalFeedState {
+  collections: PersonalFeedItem[];
+  followees: PersonalFeedItem[];
+  loading: boolean;
+  notice?: string;
+}
+
 const SECRET_STORAGE_KEY = "kanshan_desk_zhihu_secret";
 const ROOM_STORAGE_KEY = "kanshan_desk_room_id";
 
@@ -51,6 +83,16 @@ export function useOfficeRoom() {
     hasAccessSecret: false,
   });
   const [loadingHot, setLoadingHot] = useState(false);
+  const [oauth, setOAuth] = useState<OAuthState>({
+    configured: false,
+    authenticated: false,
+    user: null,
+  });
+  const [personalFeed, setPersonalFeed] = useState<PersonalFeedState>({
+    collections: [],
+    followees: [],
+    loading: false,
+  });
   const [busyAction, setBusyAction] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
@@ -104,6 +146,100 @@ export function useOfficeRoom() {
     [clientSecret],
   );
 
+  const fetchOAuthMe = useCallback(async () => {
+    try {
+      const resp = await fetch("/api/oauth/me", { credentials: "same-origin" });
+      if (!resp.ok) return;
+      const data = (await resp.json()) as OAuthState;
+      setOAuth({
+        configured: Boolean(data.configured),
+        authenticated: Boolean(data.authenticated && data.user),
+        user: data.user ?? null,
+      });
+    } catch {
+      // Ignore network hiccup
+    }
+  }, []);
+
+  const fetchPersonalFeed = useCallback(
+    async (kind: "collections" | "followees") => {
+      setPersonalFeed((prev) => ({ ...prev, loading: true, notice: undefined }));
+      try {
+        const resp = await fetch(`/api/zhihu/me/feed?kind=${kind}&limit=12`, {
+          credentials: "same-origin",
+          headers: clientSecret.trim() ? { "X-Zhihu-Access-Secret": clientSecret.trim() } : undefined,
+        });
+        const data = (await resp.json().catch(() => null)) as {
+          items?: PersonalFeedItem[];
+          expired?: boolean;
+          notice?: string;
+        } | null;
+        if (resp.status === 401 || data?.expired) {
+          setOAuth((prev) => ({ ...prev, authenticated: false, user: null }));
+          setPersonalFeed((prev) => ({
+            ...prev,
+            loading: false,
+            notice: data?.notice || "知乎登录已过期，请重新登录。",
+          }));
+          return;
+        }
+        setPersonalFeed((prev) => ({
+          ...prev,
+          [kind]: Array.isArray(data?.items) ? data.items : [],
+          loading: false,
+          notice: data?.notice,
+        }));
+      } catch {
+        setPersonalFeed((prev) => ({
+          ...prev,
+          loading: false,
+          notice: "拉取个人知乎频道超时，稍后重试。",
+        }));
+      }
+    },
+    [clientSecret],
+  );
+
+  const logoutOAuth = useCallback(async () => {
+    try {
+      await fetch("/api/oauth/logout", { method: "POST", credentials: "same-origin" });
+    } catch {
+      // Clear local UI state regardless
+    }
+    setOAuth((prev) => ({ ...prev, authenticated: false, user: null }));
+    setPersonalFeed({ collections: [], followees: [], loading: false });
+    localStorage.setItem(ROOM_STORAGE_KEY, "public-demo");
+    setRoomIdState("public-demo");
+    const u = new URL(window.location.href);
+    u.searchParams.delete("room");
+    window.history.replaceState({}, "", u.toString());
+    setNotice("已退出知乎账号，已切回演示工位。");
+  }, []);
+
+  useEffect(() => {
+    fetchOAuthMe();
+    const params = new URLSearchParams(window.location.search);
+    const oauthResult = params.get("oauth");
+    if (oauthResult) {
+      if (oauthResult === "ok") {
+        const syncedRoom = params.get("room");
+        if (syncedRoom) localStorage.setItem(ROOM_STORAGE_KEY, syncedRoom);
+        setNotice("知乎账号已登录，已切换到你的个人专属工位。");
+      } else {
+        const reason = params.get("reason") || "";
+        setNotice(
+          reason === "invalid_state"
+            ? "知乎授权校验未通过，请重新点击知乎登录。"
+            : "知乎登录未完成，请稍后重试。",
+        );
+      }
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("oauth");
+      nextUrl.searchParams.delete("reason");
+      window.history.replaceState({}, "", nextUrl.toString());
+    }
+  }, [fetchOAuthMe]);
+
   useEffect(() => {
     fetchState();
     fetchHot(false);
@@ -132,6 +268,10 @@ export function useOfficeRoom() {
     const cleaned = next.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "public-demo";
     localStorage.setItem(ROOM_STORAGE_KEY, cleaned);
     setRoomIdState(cleaned);
+    const u = new URL(window.location.href);
+    if (cleaned === "public-demo") u.searchParams.delete("room");
+    else u.searchParams.set("room", cleaned);
+    window.history.replaceState({}, "", u.toString());
   }, []);
 
   const setClientSecret = useCallback((val: string) => {
@@ -263,10 +403,14 @@ export function useOfficeRoom() {
     progression,
     hotList,
     loadingHot,
+    oauth,
+    personalFeed,
     busyAction,
     notice,
     setNotice,
     fetchHot,
+    fetchPersonalFeed,
+    logoutOAuth,
     sendEvent,
     interact,
     askZhihu,

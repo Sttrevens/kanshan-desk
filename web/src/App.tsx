@@ -4,6 +4,8 @@ import {
   BookOpen,
   CheckCircle2,
   Cpu,
+  LogIn,
+  LogOut,
   Monitor,
   Palette,
   Send,
@@ -22,7 +24,7 @@ import { ThemeWorkshop } from "./components/ThemeWorkshop.tsx";
 import { WallScreen } from "./components/WallScreen.tsx";
 import { WorkJournal } from "./components/WorkJournal.tsx";
 import { COPY } from "./copy.ts";
-import { useOfficeRoom } from "./hooks/useOfficeRoom.ts";
+import { useOfficeRoom, type PersonalFeedItem } from "./hooks/useOfficeRoom.ts";
 
 type SideTab = "office" | "workshop" | "journal" | "bridge";
 
@@ -38,10 +40,14 @@ export function App() {
     progression,
     hotList,
     loadingHot,
+    oauth,
+    personalFeed,
     busyAction,
     notice,
     setNotice,
     fetchHot,
+    fetchPersonalFeed,
+    logoutOAuth,
     sendEvent,
     interact,
     askZhihu,
@@ -179,6 +185,29 @@ export function App() {
       const newest = res.room.sessions[res.room.sessions.length - 1];
       setSelectedSessionId(newest.sessionId);
       engineRef.current?.showBubble(newest.sessionId, `已拆解热榜第 ${item.rank} 条`);
+    }
+  };
+
+  const handlePickPersonalItem = async (item: PersonalFeedItem) => {
+    setSideTab("office");
+    await interact({ action: "log_hot_read", title: item.title, url: item.url });
+    const query =
+      item.kind === "followees"
+        ? `梳理知乎答主「${item.title}」常讨论的核心议题与代表性观点。`
+        : `围绕我收藏的知乎内容「${item.title}」，提炼 3 条核心要点与延展参考。`;
+    const res = await askZhihu({
+      query,
+      context: item.subtitle,
+      dispatchNewSession: true,
+      model: "zhida-fast-1p5",
+    });
+    if (res?.room.sessions.length) {
+      const newest = res.room.sessions[res.room.sessions.length - 1];
+      setSelectedSessionId(newest.sessionId);
+      engineRef.current?.showBubble(
+        newest.sessionId,
+        item.kind === "followees" ? `已整理 ${item.title.slice(0, 8)} 观点` : "已整理收藏要点",
+      );
     }
   };
 
@@ -341,6 +370,52 @@ export function App() {
             <Sparkles size={14} />
             <span>{COPY.navPetMode}</span>
           </button>
+
+          {oauth.authenticated && oauth.user ? (
+            <div className="oauth-user-chip">
+              {oauth.user.avatarPath && (
+                <img
+                  src={oauth.user.avatarPath}
+                  alt={oauth.user.fullname}
+                  className="oauth-avatar"
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              <span className="oauth-name">{oauth.user.fullname}</span>
+              <button
+                type="button"
+                className="oauth-mini-btn"
+                onClick={() =>
+                  setRoomId(
+                    roomId === oauth.user!.personalRoomId
+                      ? "public-demo"
+                      : oauth.user!.personalRoomId,
+                  )
+                }
+                title={
+                  roomId === oauth.user.personalRoomId
+                    ? "切换到公共演示工位"
+                    : "回到你的知乎专属工位"
+                }
+              >
+                {roomId === oauth.user.personalRoomId ? COPY.oauthDemoRoom : COPY.oauthMyRoom}
+              </button>
+              <button
+                type="button"
+                className="oauth-mini-btn"
+                onClick={logoutOAuth}
+                title="退出知乎登录"
+              >
+                <LogOut size={12} />
+                <span>{COPY.oauthLogout}</span>
+              </button>
+            </div>
+          ) : oauth.configured ? (
+            <a className="nav-btn oauth-login-btn" href="/api/oauth/login">
+              <LogIn size={14} />
+              <span>{COPY.oauthLogin}</span>
+            </a>
+          ) : null}
         </div>
       </header>
 
@@ -365,8 +440,12 @@ export function App() {
               theme={activeTheme}
               hotList={hotList}
               loading={loadingHot}
+              oauthUser={oauth.user}
+              personalFeed={personalFeed}
               onRefresh={() => fetchHot(true)}
+              onRefreshPersonal={fetchPersonalFeed}
               onPickTopic={handlePickHotTopic}
+              onPickPersonalItem={handlePickPersonalItem}
             />
           </div>
 

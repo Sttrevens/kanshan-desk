@@ -66,4 +66,12 @@ export const COPY = {
 
   petOpenFull: "打开完整工位",
   petEmpty: "当前没有活跃会话，打开完整工位派个任务。",
+
+  oauthLogin: "知乎登录",
+  oauthLogout: "退出",
+  oauthMyRoom: "个人工位",
+  oauthDemoRoom: "演示工位",
+  wallTabHot: "热榜",
+  wallTabCollections: "收藏",
+  wallTabFollowees: "关注",
 } as const;
