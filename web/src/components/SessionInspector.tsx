@@ -380,11 +380,14 @@ export function SessionInspector({
                 {latestStep ? `${latestStep.label}：${latestStep.detail}` : s.summary}
               </div>
               <div className="session-meta-line">
-                <span>
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
                   {s.projectName}
                   {s.gitBranch ? ` (${s.gitBranch})` : ""} {actionText}
                 </span>
-                <span className="tabular" style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                <span
+                  className="tabular"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap", flexShrink: 0 }}
+                >
                   {formatTokens(s.tokensUsed)} tok
                   <ChevronRight size={12} />
                 </span>
