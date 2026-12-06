@@ -1,0 +1,86 @@
+:root {
+  --bg-page: #f4f0e8;
+  --bg-surface: #fffdf9;
+  --bg-muted: #ece6da;
+  --border-subtle: #ddd4c4;
+  --ink-primary: #1e2430;
+  --ink-secondary: #5a6270;
+  --accent: #0066ff;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --danger: #d9483b;
+  --warning: #c77700;
+  --success: #1b8a5a;
+
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
+
+  --shadow-stage: 0 18px 48px rgba(30, 36, 48, 0.11);
+  --shadow-popover: 0 12px 32px rgba(30, 36, 48, 0.14);
+
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg-page);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-weight: 400;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 260ms ease, color 260ms ease;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--ink-primary);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-secondary) 28%, transparent);
+  border-radius: 999px;
+}

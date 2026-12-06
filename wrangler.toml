@@ -1,0 +1,24 @@
+name = "kanshan-desk"
+main = "worker/src/index.ts"
+compatibility_date = "2026-08-16"
+workers_dev = true
+
+[assets]
+directory = "./web/dist"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[durable_objects.bindings]]
+name = "OFFICE_ROOM"
+class_name = "OfficeRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OfficeRoom"]
+
+[[routes]]
+pattern = "kanshan.4dgames.space"
+custom_domain = true
+zone_name = "4dgames.space"

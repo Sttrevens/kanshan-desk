@@ -1,0 +1,95 @@
+import type { AgentSource, KanshanSession } from "../../shared/src/index.ts";
+import { collectAntigravitySessions } from "./adapters/antigravity.ts";
+import { collectClaudeCodeSessions } from "./adapters/claude-code.ts";
+import { collectCodexSessions } from "./adapters/codex.ts";
+import { collectKStationSessions } from "./adapters/kstation.ts";
+import { collectPiDurableSessions } from "./adapters/pi.ts";
+
+export async function collectAllLocalSessions(): Promise<{
+  sessions: KanshanSession[];
+  sources: AgentSource[];
+}> {
+  const now = Date.now();
+  const [ks, cc, cx, agy, pi] = await Promise.all([
+    Promise.resolve(collectKStationSessions(now)),
+    Promise.resolve(collectClaudeCodeSessions(now, 2)),
+    Promise.resolve(collectCodexSessions(now, 2)),
+    Promise.resolve(collectAntigravitySessions(now, 2)),
+    collectPiDurableSessions(now, 2),
+  ]);
+
+  // Prioritize K-Station first, then sort active sessions before idle ones
+  const combined = [...ks, ...cc, ...cx, ...agy, ...pi];
+  const score = (s: KanshanSession) => {
+    const kBonus = s.source === "kstation" ? -2 : 0;
+    const stateScore =
+      s.state === "error" || s.state === "needs_action"
+        ? 0
+        : s.state === "working" || s.state === "tool" || s.state === "thinking"
+          ? 1
+          : 2;
+    return kBonus + stateScore;
+  };
+  combined.sort((a, b) => score(a) - score(b) || b.updatedAt - a.updatedAt);
+
+  const selected = combined.slice(0, 6).map((s, idx) => ({ ...s, deskIndex: idx % 5 }));
+  const sources = Array.from(new Set(selected.map((s) => s.source)));
+  return { sessions: selected, sources };
+}
+
+function parseArg(flag: string, fallback: string): string {
+  const idx = process.argv.indexOf(flag);
+  if (idx >= 0 && process.argv[idx + 1]) return process.argv[idx + 1];
+  return fallback;
+}
+
+async function runCli(): Promise<void> {
+  const server = parseArg("--server", process.env.KANSHAN_SERVER_URL || "https://kanshan.4dgames.space").replace(/\/$/, "");
+  const room = parseArg("--room", process.env.KANSHAN_ROOM_ID || "public-demo");
+  const once = process.argv.includes("--once");
+  const dryRun = process.argv.includes("--dry-run");
+  const intervalMs = Math.max(1500, Number(parseArg("--interval", "3000")) || 3000);
+
+  const tick = async () => {
+    const { sessions, sources } = await collectAllLocalSessions();
+    const summary = sessions
+      .map((s) => `[${s.source}] ${s.sessionTitle} (${s.state}, ${s.tokensUsed} tok)`)
+      .join(" | ");
+    console.log(`[kanshan-bridge] detected ${sessions.length} sessions: ${summary || "none"}`);
+
+    if (dryRun) return;
+
+    try {
+      const resp = await fetch(`${server}/api/rooms/${encodeURIComponent(room)}/bridge/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessions, sources }),
+      });
+      if (!resp.ok) {
+        console.error(`[kanshan-bridge] sync HTTP ${resp.status}`);
+      } else {
+        console.log(`[kanshan-bridge] synced to ${server}/?room=${room}`);
+      }
+    } catch (err) {
+      console.error("[kanshan-bridge] sync error:", err instanceof Error ? err.message : err);
+    }
+  };
+
+  await tick();
+  if (once) return;
+  setInterval(() => {
+    tick().catch(() => {});
+  }, intervalMs);
+}
+
+const isDirect =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  process.argv[1].endsWith("cli.ts");
+
+if (isDirect) {
+  runCli().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

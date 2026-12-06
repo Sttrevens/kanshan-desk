@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, describe, it } from "node:test";
+import {
+  listDurableJobs,
+  submitDurableJob,
+  updateDurableJob,
+} from "../src/durable-runner.ts";
+import { collectCodexSessions } from "../src/adapters/codex.ts";
+import { collectKStationSessions } from "../src/adapters/kstation.ts";
+import { sanitizeProjectName } from "../../shared/src/index.ts";
+
+const UUID = "cbb3555c-3542-4edc-8c2d-93371efea824";
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+describe("durable-runner persistence", () => {
+  const stateDir = makeTempDir("kanshan-durable-test-");
+  after(() => {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  it("returns an empty list before any job exists", () => {
+    const emptyDir = makeTempDir("kanshan-durable-empty-");
+    try {
+      assert.deepEqual(listDurableJobs(emptyDir), []);
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
+
+  it("submit persists a running job readable from a fresh connection", () => {
+    const job = submitDurableJob(
+      { title: "后台调研任务", cwd: "/tmp/demo", summary: "已接纳" },
+      stateDir,
+    );
+    assert.ok(job.id.length > 0);
+    assert.equal(job.status, "running");
+    assert.equal(job.tokensUsed, 0);
+
+    const listed = listDurableJobs(stateDir);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].id, job.id);
+    assert.equal(listed[0].title, "后台调研任务");
+    assert.equal(listed[0].cwd, "/tmp/demo");
+    assert.equal(listed[0].summary, "已接纳");
+    assert.equal(listed[0].status, "running");
+  });
+
+  it("update patches status, summary and tokens without touching other fields", () => {
+    const job = submitDurableJob({ title: "第二个任务" }, stateDir);
+    updateDurableJob(job.id, { status: "completed", summary: "已交付", tokensUsed: 420 }, stateDir);
+    const found = listDurableJobs(stateDir).find((j) => j.id === job.id);
+    assert.ok(found);
+    assert.equal(found.status, "completed");
+    assert.equal(found.summary, "已交付");
+    assert.equal(found.tokensUsed, 420);
+    assert.equal(found.title, "第二个任务");
+    assert.ok(found.updatedAt >= found.createdAt);
+  });
+
+  it("partial updates keep untouched fields", () => {
+    const job = submitDurableJob({ title: "部分更新", summary: "原摘要" }, stateDir);
+    updateDurableJob(job.id, { tokensUsed: 7 }, stateDir);
+    const found = listDurableJobs(stateDir).find((j) => j.id === job.id);
+    assert.ok(found);
+    assert.equal(found.status, "running");
+    assert.equal(found.summary, "原摘要");
+    assert.equal(found.tokensUsed, 7);
+  });
+
+  it("updating an unknown id is a no-op", () => {
+    const before = listDurableJobs(stateDir).length;
+    updateDurableJob("no-such-id", { status: "failed" }, stateDir);
+    assert.equal(listDurableJobs(stateDir).length, before);
+  });
+
+  it("falls back to a default title for blank input", () => {
+    const job = submitDurableJob({ title: "   " }, stateDir);
+    assert.equal(job.title, "后台研究任务");
+  });
+});
+
+describe("codex adapter sanitization", () => {
+  const codexHome = makeTempDir("kanshan-codex-test-");
+  const prevEnv = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  after(() => {
+    if (prevEnv === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = prevEnv;
+    fs.rmSync(codexHome, { recursive: true, force: true });
+  });
+
+  it("replaces UUID thread titles with the readable project name and hides usernames", () => {
+    const now = Date.now();
+    const db = new DatabaseSync(path.join(codexHome, "state_5.sqlite"));
+    db.exec(`
+      CREATE TABLE threads (
+        id TEXT, title TEXT, cwd TEXT, tokens_used INTEGER,
+        updated_at_ms INTEGER, created_at_ms INTEGER, model TEXT,
+        archived INTEGER, updated_at INTEGER
+      );
+    `);
+    db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      UUID,
+      UUID,
+      "/Users/alice/src/cool-project",
+      500,
+      now - 1000,
+      now - 60_000,
+      "gpt-5-codex",
+      0,
+      Math.floor(now / 1000),
+    );
+    db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      "t2",
+      "修复登录问题",
+      "--Users-tianjiaowu-src-github.com-Sttrevens-kanshan-desk--",
+      10,
+      now - 2000,
+      now - 120_000,
+      "gpt-5",
+      0,
+      Math.floor(now / 1000),
+    );
+    db.close();
+
+    const sessions = collectCodexSessions(now, 5);
+    assert.equal(sessions.length, 2);
+
+    const byUuid = sessions.find((s) => s.sessionId.startsWith("codex:cbb3555c"));
+    assert.ok(byUuid);
+    assert.equal(byUuid.projectName, "cool-project");
+    assert.ok(!byUuid.sessionTitle.includes(UUID));
+    assert.ok(byUuid.sessionTitle.includes("cool-project"));
+
+    const byTitle = sessions.find((s) => s.sessionId.startsWith("codex:t2"));
+    assert.ok(byTitle);
+    assert.equal(byTitle.sessionTitle, "修复登录问题");
+    assert.ok(byTitle.projectName.includes("kanshan-desk"));
+
+    const dump = JSON.stringify(sessions.map((s) => ({ t: s.sessionTitle, p: s.projectName, m: s.summary })));
+    assert.ok(!dump.includes("alice"));
+    assert.ok(!dump.includes("tianjiaowu"));
+    assert.ok(!dump.includes("Users"));
+    assert.ok(!dump.includes(UUID));
+  });
+
+  it("returns nothing when the state db is absent", () => {
+    const emptyHome = makeTempDir("kanshan-codex-empty-");
+    const prev = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = emptyHome;
+    try {
+      assert.deepEqual(collectCodexSessions(Date.now(), 2), []);
+    } finally {
+      process.env.CODEX_HOME = prev;
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("kstation adapter sanitization", () => {
+  const ksHome = makeTempDir("kanshan-kstation-test-");
+  const prevEnv = process.env.KSTATION_HOME;
+  process.env.KSTATION_HOME = ksHome;
+  after(() => {
+    if (prevEnv === undefined) delete process.env.KSTATION_HOME;
+    else process.env.KSTATION_HOME = prevEnv;
+    fs.rmSync(ksHome, { recursive: true, force: true });
+  });
+
+  it("uses the project name instead of a UUID filename and redacts cwd usernames", () => {
+    const sessDir = path.join(ksHome, "sessions");
+    fs.mkdirSync(sessDir, { recursive: true });
+    const fp = path.join(sessDir, `${UUID}.jsonl`);
+    fs.writeFileSync(
+      fp,
+      [
+        JSON.stringify({ type: "assistant", cwd: "/Users/alice/src/cool-project", usage: { input_tokens: 10, output_tokens: 5 } }),
+        JSON.stringify({ type: "tool", cwd: "/Users/alice/src/cool-project" }),
+      ].join("\n"),
+    );
+
+    const now = Date.now();
+    const sessions = collectKStationSessions(now);
+    const mine = sessions.find((s) => s.sessionId === `kstation:${UUID.slice(0, 28)}`);
+    assert.ok(mine, "expected the temp KSTATION_HOME session to be collected");
+    assert.equal(mine.projectName, "cool-project");
+    assert.ok(!mine.sessionTitle.includes(UUID));
+    assert.ok(mine.sessionTitle.includes("cool-project"));
+    assert.ok(!JSON.stringify([mine.sessionTitle, mine.projectName, mine.summary]).includes("alice"));
+  });
+
+  it("keeps explicit titles but redacts paths inside them", () => {
+    const sessDir = path.join(ksHome, "sessions2");
+    fs.mkdirSync(sessDir, { recursive: true });
+    const fp = path.join(sessDir, "readable-session.jsonl");
+    fs.writeFileSync(
+      fp,
+      JSON.stringify({ type: "assistant", title: "修复 /Users/bob/secret 的构建", cwd: "/Users/bob/secret/proj-x" }),
+    );
+
+    const sessions = collectKStationSessions(Date.now());
+    const mine = sessions.find((s) => s.sessionId === "kstation:readable-session");
+    assert.ok(mine);
+    assert.ok(mine.sessionTitle.includes("修复"));
+    assert.ok(!mine.sessionTitle.includes("bob"));
+    assert.equal(mine.projectName, "proj-x");
+  });
+});
+
+describe("adapter-level project name sanitization", () => {
+  it("handles Claude-style and pi-style encoded directory names", () => {
+    const claude = sanitizeProjectName("--Users-tianjiaowu-CraftGames-woshoulou-to-chunsun");
+    assert.ok(!claude.includes("Users"));
+    assert.ok(!claude.includes("tianjiaowu"));
+    const pi = sanitizeProjectName("--Users-tianjiaowu-.codex-worktrees-zchef-capability-fixes-zombie-chef--");
+    assert.ok(!pi.includes("tianjiaowu"));
+    assert.ok(pi.length <= 36);
+  });
+});

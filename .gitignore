@@ -1,0 +1,10 @@
+node_modules/
+web/dist/
+.wrangler/
+.env
+.env.local
+.DS_Store
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.kanshan-state/

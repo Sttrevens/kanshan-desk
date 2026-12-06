@@ -1,0 +1,246 @@
+export type AgentSource =
+  | "kstation"
+  | "claude-code"
+  | "codex"
+  | "antigravity"
+  | "pi-durable"
+  | "zhihu-task"
+  | "mcp-custom";
+
+export type SessionLifecycleState =
+  | "idle"
+  | "working"
+  | "thinking"
+  | "tool"
+  | "needs_action"
+  | "error"
+  | "complete";
+
+export type AgentEventType =
+  | "session_seen"
+  | "task_started"
+  | "thinking"
+  | "tool_started"
+  | "tool_completed"
+  | "patch_applied"
+  | "token_usage"
+  | "needs_action"
+  | "error"
+  | "task_completed"
+  | "task_stopped"
+  | "coffee_fed"
+  | "poked";
+
+export interface ZhihuReferenceItem {
+  title: string;
+  url: string;
+  excerpt: string;
+  author?: string;
+  voteUpCount?: number;
+  commentCount?: number;
+  source: "zhihu_open_api" | "zhihu_hot_live" | "fallback";
+}
+
+export interface ZhihuRescueNote {
+  query: string;
+  createdAt: number;
+  answer: string;
+  mode: "zhida_api" | "zhihu_search" | "hot_grounded" | "unconfigured";
+  references: ZhihuReferenceItem[];
+}
+
+export interface AgentEvent {
+  id: string;
+  source: AgentSource;
+  sessionId: string;
+  sessionTitle: string;
+  projectName: string;
+  timestamp: number;
+  type: AgentEventType;
+  status: SessionLifecycleState;
+  summary: string;
+  tokensDelta?: number;
+  tokensTotal?: number;
+  errorHint?: string;
+  model?: string;
+}
+
+export interface KanshanSession {
+  sessionId: string;
+  source: AgentSource;
+  sessionTitle: string;
+  projectName: string;
+  state: SessionLifecycleState;
+  summary: string;
+  tokensUsed: number;
+  completedTasks: number;
+  rescuedErrors: number;
+  model?: string;
+  deskIndex: number;
+  startedAt: number;
+  updatedAt: number;
+  coffeeBoostUntil?: number;
+  lastPokeAt?: number;
+  lastErrorHint?: string;
+  rescueNote?: ZhihuRescueNote;
+  isDemo?: boolean;
+}
+
+export interface JournalEntry {
+  id: string;
+  timestamp: number;
+  kind: "task_completed" | "error_rescued" | "hot_read" | "theme_changed" | "coffee";
+  sessionId?: string;
+  source?: AgentSource;
+  headline: string;
+  detail: string;
+  tokensDelta?: number;
+  linkUrl?: string;
+}
+
+export interface OfficeRoomState {
+  roomId: string;
+  activeThemeId: string;
+  sessions: KanshanSession[];
+  customThemes: ThemePack[];
+  journal: JournalEntry[];
+  coffeeSpent: number;
+  bridgeConnectedAt: number | null;
+  bridgeSources: AgentSource[];
+  updatedAt: number;
+}
+
+export interface ZhihuHotItem {
+  id: string;
+  rank: number;
+  title: string;
+  url: string;
+  summary: string;
+  heatText: string;
+  answerCount?: number;
+  thumbnailUrl?: string;
+  source: "zhihu_open_api" | "zhihu_hot_live" | "fallback";
+}
+
+import type { ThemePack } from "./themes.ts";
+
+export const SOURCE_META: Record<
+  AgentSource,
+  { label: string; shortLabel: string; badgeColor: string }
+> = {
+  kstation: { label: "看山工作台", shortLabel: "看山台", badgeColor: "#0066FF" },
+  "claude-code": { label: "Claude Code", shortLabel: "CC", badgeColor: "#D97757" },
+  codex: { label: "Codex", shortLabel: "Codex", badgeColor: "#10A37F" },
+  antigravity: { label: "Antigravity", shortLabel: "AGY", badgeColor: "#4285F4" },
+  "pi-durable": { label: "Pi Durable", shortLabel: "Pi", badgeColor: "#7C5CFF" },
+  "zhihu-task": { label: "知乎看山任务", shortLabel: "直答", badgeColor: "#0284C7" },
+  "mcp-custom": { label: "MCP 接入", shortLabel: "MCP", badgeColor: "#0EA5E9" },
+};
+
+export function mapEventToState(type: AgentEventType): SessionLifecycleState {
+  switch (type) {
+    case "task_started":
+    case "patch_applied":
+    case "token_usage":
+      return "working";
+    case "thinking":
+      return "thinking";
+    case "tool_started":
+    case "tool_completed":
+      return "tool";
+    case "needs_action":
+      return "needs_action";
+    case "error":
+      return "error";
+    case "task_completed":
+      return "complete";
+    case "task_stopped":
+    case "session_seen":
+    case "coffee_fed":
+    case "poked":
+    default:
+      return "idle";
+  }
+}
+
+export function reduceEventIntoSessions(
+  sessions: KanshanSession[],
+  event: AgentEvent,
+  maxDesks = 5,
+): KanshanSession[] {
+  const next = sessions.map((s) => ({ ...s }));
+  const existingIdx = next.findIndex((s) => s.sessionId === event.sessionId);
+
+  if (existingIdx >= 0) {
+    const cur = next[existingIdx];
+    const nextTokens =
+      typeof event.tokensTotal === "number"
+        ? Math.max(cur.tokensUsed, event.tokensTotal)
+        : cur.tokensUsed + Math.max(0, event.tokensDelta ?? 0);
+
+    const nextState =
+      event.type === "coffee_fed" || event.type === "poked"
+        ? cur.state
+        : event.status || mapEventToState(event.type);
+
+    next[existingIdx] = {
+      ...cur,
+      source: event.source,
+      sessionTitle: event.sessionTitle || cur.sessionTitle,
+      projectName: event.projectName || cur.projectName,
+      state: nextState,
+      summary: event.summary || cur.summary,
+      tokensUsed: nextTokens,
+      model: event.model || cur.model,
+      completedTasks:
+        cur.completedTasks + (event.type === "task_completed" ? 1 : 0),
+      updatedAt: Math.max(cur.updatedAt, event.timestamp),
+      lastErrorHint:
+        event.type === "error" || event.type === "needs_action"
+          ? event.errorHint || event.summary
+          : event.type === "task_completed"
+            ? undefined
+            : cur.lastErrorHint,
+      coffeeBoostUntil:
+        event.type === "coffee_fed"
+          ? event.timestamp + 45_000
+          : cur.coffeeBoostUntil,
+      lastPokeAt: event.type === "poked" ? event.timestamp : cur.lastPokeAt,
+    };
+    return next;
+  }
+
+  const usedDesks = new Set(next.map((s) => s.deskIndex));
+  let deskIndex = 0;
+  for (let i = 0; i < maxDesks; i++) {
+    if (!usedDesks.has(i)) {
+      deskIndex = i;
+      break;
+    }
+  }
+  if (usedDesks.size >= maxDesks) {
+    deskIndex = next.length % maxDesks;
+  }
+
+  next.push({
+    sessionId: event.sessionId,
+    source: event.source,
+    sessionTitle: event.sessionTitle || "未命名会话",
+    projectName: event.projectName || "本地工作区",
+    state: event.status || mapEventToState(event.type),
+    summary: event.summary || "等待新指令",
+    tokensUsed: Math.max(0, event.tokensTotal ?? event.tokensDelta ?? 0),
+    completedTasks: event.type === "task_completed" ? 1 : 0,
+    rescuedErrors: 0,
+    model: event.model,
+    deskIndex,
+    startedAt: event.timestamp,
+    updatedAt: event.timestamp,
+    lastErrorHint:
+      event.type === "error" || event.type === "needs_action"
+        ? event.errorHint || event.summary
+        : undefined,
+  });
+
+  return next.slice(-12);
+}

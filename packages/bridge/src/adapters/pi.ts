@@ -1,0 +1,134 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  redactText,
+  sanitizeProjectName,
+  type KanshanSession,
+} from "../../../shared/src/index.ts";
+import { listDurableJobs } from "../durable-runner.ts";
+
+async function fetchPiRunningIds(baseUrl: string): Promise<Set<string>> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 900);
+    const resp = await fetch(`${baseUrl}/api/agent/running`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) return new Set();
+    const data = (await resp.json()) as { running?: string[]; sessionIds?: string[] } | string[];
+    const list = Array.isArray(data) ? data : data.running ?? data.sessionIds ?? [];
+    return new Set(list.map(String));
+  } catch {
+    return new Set();
+  }
+}
+
+export async function collectPiDurableSessions(now = Date.now(), limit = 2): Promise<KanshanSession[]> {
+  const out: KanshanSession[] = [];
+
+  // 1. Standalone KanShan Pi Durable SQLite jobs
+  for (const job of listDurableJobs().slice(0, 2)) {
+    out.push({
+      sessionId: `pi-job:${job.id.slice(0, 16)}`,
+      source: "pi-durable",
+      sessionTitle: redactText(job.title || "Pi Durable 后台任务", 36),
+      projectName: sanitizeProjectName(job.cwd || "kanshan-durable"),
+      state:
+        job.status === "running" || job.status === "queued"
+          ? "working"
+          : job.status === "failed"
+            ? "error"
+            : job.status === "completed"
+              ? "complete"
+              : "idle",
+      summary: redactText(job.summary || `持久化任务状态：${job.status}`, 100),
+      tokensUsed: job.tokensUsed,
+      completedTasks: job.status === "completed" ? 1 : 0,
+      rescuedErrors: 0,
+      model: "pi-durable",
+      deskIndex: out.length,
+      startedAt: job.createdAt,
+      updatedAt: job.updatedAt,
+      isDemo: false,
+    });
+  }
+
+  // 2. Local Pi Agent / 4D Games Work sessions (read-only metadata)
+  const piWebUrl = process.env.PI_WORKBENCH_URL || "http://127.0.0.1:30141";
+  const runningIds = await fetchPiRunningIds(piWebUrl);
+  const piRoot = path.join(os.homedir(), ".pi", "agent", "sessions");
+  if (!fs.existsSync(piRoot)) return out.slice(0, limit);
+
+  const candidates: Array<{ file: string; mtime: number }> = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 2) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const fp = path.join(dir, e.name);
+      if (e.isDirectory()) walk(fp, depth + 1);
+      else if (e.name.endsWith(".jsonl")) {
+        try {
+          candidates.push({ file: fp, mtime: fs.statSync(fp).mtimeMs });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  walk(piRoot, 0);
+  candidates.sort((a, b) => b.mtime - a.mtime);
+
+  for (const c of candidates.slice(0, limit)) {
+    try {
+      const sid = path.basename(c.file, ".jsonl");
+      const lines = fs.readFileSync(c.file, "utf8").split(/\r?\n/).filter(Boolean).slice(-40);
+      let cwd = path.basename(path.dirname(c.file));
+      let model = "pi-durable";
+      let tokens = 0;
+
+      for (const line of lines) {
+        try {
+          const obj = JSON.parse(line) as Record<string, unknown>;
+          if (typeof obj.cwd === "string") cwd = obj.cwd;
+          if (typeof obj.modelId === "string") model = redactText(obj.modelId, 32);
+          const msg = obj.message as Record<string, unknown> | undefined;
+          const usage = (msg?.usage ?? obj.usage) as Record<string, number> | undefined;
+          if (usage) {
+            tokens += (usage.input || usage.input_tokens || 0) + (usage.output || usage.output_tokens || 0);
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const isLive = runningIds.has(sid) || now - c.mtime < 45_000;
+      out.push({
+        sessionId: `pi:${sid.slice(0, 24)}`,
+        source: "pi-durable",
+        sessionTitle: `${sanitizeProjectName(cwd)} 会话`,
+        projectName: sanitizeProjectName(cwd),
+        state: isLive ? "working" : "idle",
+        summary: isLive
+          ? "Pi Durable 持久化会话正在运行"
+          : "Pi Durable 会话已落盘，随时可恢复",
+        tokensUsed: Math.max(tokens, lines.length * 320),
+        completedTasks: isLive ? 0 : 1,
+        rescuedErrors: 0,
+        model,
+        deskIndex: out.length,
+        startedAt: c.mtime - 300_000,
+        updatedAt: c.mtime,
+        isDemo: false,
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  return out.slice(0, limit);
+}

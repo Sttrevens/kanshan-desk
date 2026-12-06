@@ -1,0 +1,117 @@
+# 看山工位 KanShan Desk
+
+把本机正在跑的 AI Agent 会话搬进一间知乎刘看山办公室：每个会话对应一只在工位上干活的刘看山，墙上大屏滚动知乎实时热榜，报错时自动附上知乎检索参考。支持通过 MCP 用一句话生成并热加载整套房间主题。
+
+KanShan Desk turns your locally running AI agent sessions into a Zhihu Liu Kanshan office: one Kanshan figurine per session, a live Zhihu hot-list wall screen, error rescue notes grounded in Zhihu search, and an MCP server that lets any AI agent generate and hot-swap the whole room theme from a single sentence.
+
+- 公网 Demo / Live demo: <https://kanshan.4dgames.space>
+- 迷你桌宠模式 / Mini pet mode: <https://kanshan.4dgames.space/?mode=pet>
+- 产品说明计划书 / Product proposal (知乎黑客松 S3 Track 2): [docs/PRODUCT_PROPOSAL.md](docs/PRODUCT_PROPOSAL.md)
+
+![看山工位实时办公室界面](docs/assets/preview-office.png)
+
+## 版权与 IP 声明 / IP notice
+
+代码以 MIT 协议开源（见 [LICENSE](LICENSE)），Copyright (c) 2026 Tianjiao Wu (Sttrevens)。刘看山形象及相关视觉 IP 归知乎所有：仓库内 `docs/assets/` 的官方三视图参考与角色渲染仅用于知乎黑客松 S3 非商业参赛提交，不在 MIT 授权范围内。超出本次参赛范围的使用需另行获得知乎授权。
+
+The code is MIT-licensed. The Liu Kanshan character IP belongs to Zhihu. The official 3-view references in `docs/assets/` and derived renderings are used solely for the Zhihu Hackathon S3 non-commercial submission and are not covered by the MIT grant.
+
+## 功能 / Features
+
+- 本地桥接采集看山工作台（Mac 版）、Claude Code、Codex、Antigravity、Pi Durable 的会话状态，每个会话分配一只刘看山，动作随任务状态实时变化。
+- 知乎实时热榜上墙；点一条热点可以派刘看山去研究，接知乎直答（zhida）返回结论与参考链接。
+- 会话报错时生成知乎排错锦囊：开放平台搜索 + 直答，未配置密钥时降级为实时热榜匹配和站内检索入口，并在界面上如实标注数据来源。
+- Theme Pack JSON + MCP Server：`generate_theme_from_prompt` 一句话换整间办公室，`upsert_theme_pack` 校验后热加载配色、工位坐标、配饰与状态文案。
+- 迷你桌宠模式（`?mode=pet`）、递咖啡、戳一戳、办公手账。
+
+## 快速开始 / Quickstart
+
+环境要求：Node.js ≥ 24（脚本使用 `--experimental-strip-types` 与内置 `node:sqlite`），npm。
+
+```bash
+git clone https://github.com/Sttrevens/kanshan-desk.git
+cd kanshan-desk
+npm install
+```
+
+常用命令（与 `package.json` 一致）：
+
+```bash
+npm run dev        # Vite 前端开发服务器，http://localhost:5178，/api 代理到 127.0.0.1:8787
+npm run worker:dev # wrangler dev 本地跑 Cloudflare Worker + Durable Object
+npm test           # node:test 单元测试（shared / bridge / mcp）
+npm run typecheck  # tsc --noEmit
+npm run build      # 构建前端到 web/dist
+npm run deploy     # npm run build && wrangler deploy
+```
+
+### 本地桥接 / Local bridge
+
+把本机 Agent 会话同步到房间（默认每 3 秒采集一次，目标 `https://kanshan.4dgames.space`，房间 `public-demo`）：
+
+```bash
+npm run bridge
+npm run bridge -- --dry-run --once     # 只打印采集结果，不上传
+npm run bridge -- --server http://127.0.0.1:8787 --room my-room --interval 5000
+```
+
+环境变量 `KANSHAN_SERVER_URL`、`KANSHAN_ROOM_ID` 可替代 `--server` / `--room`。桥接只读取各 Agent 的本地日志与元数据，跳过鉴权文件，上传前先脱敏（见下文）。
+
+The bridge reads local session logs read-only, redacts secrets before upload, and syncs to the room every 3 seconds by default.
+
+### MCP Server
+
+stdio 方式启动，供 Claude Code、Codex 等 MCP 客户端接入：
+
+```bash
+npm run mcp
+```
+
+客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "kanshan-desk": {
+      "command": "node",
+      "args": ["--experimental-strip-types", "/path/to/kanshan-desk/packages/mcp/src/stdio.ts"]
+    }
+  }
+}
+```
+
+把路径换成你的仓库位置；可选环境变量 `KANSHAN_SERVER_URL` 与 `KANSHAN_ROOM_ID` 指定目标服务器和房间，默认指向公网 Demo 的 public-demo。
+
+提供 6 个工具：`get_theme_schema`、`upsert_theme_pack`、`generate_theme_from_prompt`、`switch_theme`、`report_agent_event`、`get_office_state`。也可以直接 POST JSON-RPC 到 `https://kanshan.4dgames.space/api/mcp`。
+
+Six tools are exposed over stdio or streamable HTTP at `/api/mcp`. Any MCP-capable agent can report its own progress and restyle the room.
+
+### 知乎开放平台密钥 / Zhihu Access Secret
+
+热榜有公开实时数据源兜底，搜索与直答需要知乎开放平台 Access Secret：
+
+- 部署侧：`wrangler secret put ZHIHU_ACCESS_SECRET`（本地 `worker:dev` 可写入 `.dev.vars`）。
+- 页面侧：在界面里填入 Secret，仅存于浏览器 localStorage，随请求头 `X-Zhihu-Access-Secret` 发送，不落服务端存储。
+
+未配置时功能不假装有数据：搜索降级为实时热榜匹配加知乎站内检索直达链接，界面会标注降级原因。
+
+Without a secret, search falls back to live hot-list matching plus a direct Zhihu search link, and the UI labels the data source honestly.
+
+## 隐私 / Privacy
+
+上传前在本机执行 `packages/shared/src/redaction.ts` 的脱敏：Bearer token、`sk-`/`ghp-` 等密钥、邮箱、`/Users/...` 与 `/home/...` 家目录路径全部替换或截断；项目路径只保留最后一级目录名。服务端入站时再脱敏一次。看山工作台适配器不读取 `auth.json`。
+
+Redaction runs locally before any upload (tokens, API keys, emails, home paths), and again server-side on ingest. Auth files are never read.
+
+## 仓库结构 / Layout
+
+- 前端 `web/`：React 19 + Vite，Canvas 办公室渲染与迷你桌宠
+- 后端 `worker/`：Cloudflare Worker 入口、OfficeRoom Durable Object、知乎开放平台客户端
+- 共享层 `packages/shared/`：事件模型、主题包 Schema 与校验、脱敏、单元测试
+- 桥接 `packages/bridge/`：本地会话采集适配器与同步 CLI、持久任务账本
+- 工具层 `packages/mcp/`：MCP 工具定义、JSON-RPC handler、stdio 入口
+- 文档 `docs/`：产品说明计划书与刘看山三视图参考（知乎 IP）
+
+## License
+
+MIT © 2026 Tianjiao Wu (Sttrevens). 刘看山 IP 归知乎所有，详见上方声明与 [LICENSE](LICENSE)。
