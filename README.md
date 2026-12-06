@@ -34,7 +34,7 @@ npm install
 ```bash
 npm run dev        # Vite 前端开发服务器，http://localhost:5178，/api 代理到 127.0.0.1:8787
 npm run worker:dev # wrangler dev 本地跑 Cloudflare Worker + Durable Object
-npm test           # node:test 单元测试（shared / bridge / mcp，64 项）
+npm test           # node:test 单元测试（shared / bridge / mcp / worker，78 项）
 npm run typecheck  # tsc --noEmit
 npm run build      # 构建前端到 web/dist
 npm run deploy     # npm run build && wrangler deploy
