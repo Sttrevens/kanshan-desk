@@ -251,6 +251,7 @@ export function startLocalActionServer(port = 47891): http.Server | null {
       "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type",
       "Access-Control-Allow-Private-Network": "true",
+      Vary: "Origin",
     };
 
     if (req.method === "OPTIONS") {
@@ -350,9 +351,13 @@ export function startLocalActionServer(port = 47891): http.Server | null {
     res.end(JSON.stringify({ ok: false, message: "Not found" }));
   });
 
-  server.on("error", () => {
-    // Port already bound by another bridge instance; skip cleanly
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EADDRINUSE") {
+      console.warn(`[kanshan-bridge] local action port ${port} already in use (another bridge instance may be running).`);
+    }
   });
-  server.listen(port, "127.0.0.1");
+  server.listen(port, "127.0.0.1", () => {
+    console.log(`[kanshan-bridge] local action server listening on http://127.0.0.1:${port}`);
+  });
   return server;
 }

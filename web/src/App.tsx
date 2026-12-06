@@ -23,6 +23,7 @@ import { ThemeWorkshop } from "./components/ThemeWorkshop.tsx";
 import { WallScreen } from "./components/WallScreen.tsx";
 import { WorkJournal } from "./components/WorkJournal.tsx";
 import { COPY } from "./copy.ts";
+import { useLocalBridge } from "./hooks/useLocalBridge.ts";
 import { useOfficeRoom, type PersonalFeedItem } from "./hooks/useOfficeRoom.ts";
 
 type SideTab = "office" | "workshop" | "journal" | "bridge";
@@ -67,11 +68,27 @@ export function App() {
   const engineRef = useRef<DioramaSceneEngine | null>(null);
   if (!engineRef.current) engineRef.current = new DioramaSceneEngine();
 
+  const localBridge = useLocalBridge();
   const sessions = room?.sessions ?? [];
   const selectedId = selectedSessionId ?? sessions[0]?.sessionId ?? null;
-  const isBridgeLive = Boolean(room?.bridgeConnectedAt && Date.now() - room.bridgeConnectedAt < 120_000);
+  const isCloudBridgeFresh = Boolean(
+    room?.bridgeConnectedAt && Date.now() - room.bridgeConnectedAt < 20_000,
+  );
+  const isBridgeLive = localBridge.localOnline || isCloudBridgeFresh;
   const isPureDemoRoom =
     roomId === "public-demo" && !isBridgeLive && sessions.length > 0 && sessions.every((s) => s.isDemo);
+  const modeBadgeDotClass = localBridge.localOnline
+    ? "live"
+    : isCloudBridgeFresh
+      ? "cloud"
+      : "";
+  const modeBadgeText = localBridge.localOnline
+    ? COPY.modeBadgeLive
+    : isCloudBridgeFresh
+      ? COPY.modeBadgeCloudOnly
+      : roomId === "public-demo"
+        ? COPY.modeBadgeDemo
+        : COPY.modeBadgeOffline;
 
   // Latest state refs for smooth 60fps requestAnimationFrame loop
   const renderStateRef = useRef({
@@ -303,8 +320,8 @@ export function App() {
             <div className="brand-meta">{activeTheme.name}</div>
           </div>
           <span className="status-pill">
-            <span className={`status-dot ${isBridgeLive ? "live" : ""}`} />
-            <span>{isBridgeLive ? COPY.modeBadgeLive : COPY.modeBadgeDemo}</span>
+            <span className={`status-dot ${modeBadgeDotClass}`} />
+            <span>{modeBadgeText}</span>
           </span>
         </div>
 
@@ -493,6 +510,10 @@ export function App() {
               theme={activeTheme}
               progression={progression}
               busy={busyAction}
+              localOnline={localBridge.localOnline}
+              localTargets={localBridge.localTargets}
+              isCloudBridgeFresh={isCloudBridgeFresh}
+              onMarkLocalOffline={localBridge.markOffline}
               onSelect={(id, openDetail) => {
                 setSelectedSessionId(id);
                 if (openDetail) setInspectorDetailOpen(true);

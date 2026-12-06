@@ -70,6 +70,10 @@
   background: var(--success);
 }
 
+.status-dot.cloud {
+  background: var(--warning);
+}
+
 .topbar-right {
   display: flex;
   align-items: center;

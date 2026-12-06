@@ -2,6 +2,8 @@ export const COPY = {
   brandName: "看山工位",
   modeBadgeDemo: "演示工位",
   modeBadgeLive: "本机已连线",
+  modeBadgeCloudOnly: "仅云端同步",
+  modeBadgeOffline: "本机未连线",
   navOffice: "工位",
   navThemeWorkshop: "主题工坊",
   navJournal: "工作手账",

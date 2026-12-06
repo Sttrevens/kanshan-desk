@@ -114,6 +114,7 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
       cols.has("first_user_message") ? "first_user_message" : "NULL AS first_user_message",
       cols.has("originator") ? "originator" : "NULL AS originator",
       cols.has("thread_source") ? "thread_source" : "NULL AS thread_source",
+      cols.has("source") ? "source" : "NULL AS source",
     ];
     const whereSubagent = [
       cols.has("thread_source") ? "AND COALESCE(thread_source, 'user') != 'subagent'" : "",
@@ -142,6 +143,7 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
       first_user_message?: string;
       originator?: string;
       thread_source?: string;
+      source?: string;
     }>;
 
     return rows.map((row, idx) => {
@@ -163,12 +165,16 @@ export function collectCodexSessions(now = Date.now(), limit = 2): KanshanSessio
         : sessionTitle;
 
       const rawId = String(row.id).trim();
-      const isDesktopOrigin = /desktop/i.test(String(row.originator || ""));
+      const src = String(row.source || "").toLowerCase();
+      const orig = String(row.originator || "").toLowerCase();
+      const isCliOrExec = src === "cli" || src === "exec" || orig === "codex_exec" || orig === "codex_cli_rs";
+      const isDesktopOrigin = !isCliOrExec && (orig.includes("desktop") || src === "vscode");
       const localHints = registerLocalTarget({
         sessionId,
         source: "codex",
         cwd: row.cwd && fs.existsSync(row.cwd) ? row.cwd : undefined,
         // Verified Codex Desktop deep link: codex://threads/<thread_id> (validated against installed Info.plist schemes at runtime!)
+        // CLI/TUI sessions (source === 'cli' | 'exec') keep sessionUrl undefined so Terminal resume stays primary.
         sessionUrl: isDesktopOrigin ? `codex://threads/${encodeURIComponent(rawId)}` : undefined,
         sessionUrlLabel: "Codex GUI",
         resumeCmd: `codex resume ${rawId}`,

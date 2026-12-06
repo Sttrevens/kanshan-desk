@@ -20,21 +20,8 @@ import {
   type ThemePack,
 } from "../../../packages/shared/src/index.ts";
 import { COPY } from "../copy.ts";
+import { LOCAL_BRIDGE_URL, type LocalBridgeTarget } from "../hooks/useLocalBridge.ts";
 import { SimpleMarkdown } from "./SimpleMarkdown.tsx";
-
-const LOCAL_BRIDGE_URL = "http://127.0.0.1:47891";
-
-interface LocalBridgeTarget {
-  sessionId: string;
-  canOpenSessionUrl?: boolean;
-  sessionUrlLabel?: string;
-  canFocusApp?: boolean;
-  canOpenFolder?: boolean;
-  canResumeTerminal?: boolean;
-  appLabel?: string;
-  editorLabel?: string;
-  hasResumeCmd?: boolean;
-}
 
 interface SessionInspectorProps {
   sessions: KanshanSession[];
@@ -43,6 +30,10 @@ interface SessionInspectorProps {
   theme: ThemePack;
   progression: ProgressionSummary;
   busy: boolean;
+  localOnline: boolean;
+  localTargets: Record<string, LocalBridgeTarget>;
+  isCloudBridgeFresh: boolean;
+  onMarkLocalOffline: () => void;
   onSelect: (id: string, openDetail?: boolean) => void;
   onCloseDetail: () => void;
   onFeedCoffee: (session: KanshanSession) => void;
@@ -69,6 +60,10 @@ export function SessionInspector({
   theme,
   progression,
   busy,
+  localOnline,
+  localTargets,
+  isCloudBridgeFresh,
+  onMarkLocalOffline,
   onSelect,
   onCloseDetail,
   onFeedCoffee,
@@ -76,39 +71,8 @@ export function SessionInspector({
   onRescue,
 }: SessionInspectorProps) {
   const selected = sessions.find((s) => s.sessionId === selectedId) ?? sessions[0] ?? null;
-  const [localTargets, setLocalTargets] = useState<Record<string, LocalBridgeTarget>>({});
-  const [localOnline, setLocalOnline] = useState(false);
   const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
   const [jumpBusy, setJumpBusy] = useState(false);
-
-  // Quietly probe loopback local bridge when viewing non-demo sessions
-  useEffect(() => {
-    let active = true;
-    const probe = async () => {
-      try {
-        const controller = new AbortController();
-        const t = window.setTimeout(() => controller.abort(), 700);
-        const resp = await fetch(`${LOCAL_BRIDGE_URL}/health`, { signal: controller.signal });
-        window.clearTimeout(t);
-        if (!resp.ok || !active) return;
-        const data = (await resp.json()) as { ok?: boolean; targets?: LocalBridgeTarget[] };
-        if (data.ok && active) {
-          setLocalOnline(true);
-          const map: Record<string, LocalBridgeTarget> = {};
-          for (const item of data.targets ?? []) map[item.sessionId] = item;
-          setLocalTargets(map);
-        }
-      } catch {
-        if (active) setLocalOnline(false);
-      }
-    };
-    probe();
-    const iv = window.setInterval(probe, 6000);
-    return () => {
-      active = false;
-      window.clearInterval(iv);
-    };
-  }, []);
 
   useEffect(() => {
     setJumpFeedback(null);
@@ -129,7 +93,7 @@ export function SessionInspector({
       const data = (await resp.json()) as { ok?: boolean; message?: string };
       setJumpFeedback(data.message || (resp.ok ? "已在本机执行跳转。" : "跳转失败。"));
     } catch {
-      setLocalOnline(false);
+      onMarkLocalOffline();
       setJumpFeedback("未连上本机跳转服务（127.0.0.1:47891），请确认最新版 bridge 正在运行。");
     } finally {
       setJumpBusy(false);
@@ -197,7 +161,13 @@ export function SessionInspector({
           <div className="section-mini-head">
             <span>定位与跳转</span>
             <span className={`local-dot-label ${localOnline ? "on" : ""}`}>
-              {localOnline ? "本机桥接在线" : selected.isDemo ? "演示会话" : "桥接未连本机"}
+              {localOnline
+                ? "本机桥接在线"
+                : selected.isDemo
+                  ? "演示会话"
+                  : isCloudBridgeFresh
+                    ? "未连本机跳转"
+                    : "本机桥接离线"}
             </span>
           </div>
           {localOnline && localTarget ? (
@@ -280,7 +250,9 @@ export function SessionInspector({
             <p className="panel-sub" style={{ fontSize: 12 }}>
               {selected.isDemo
                 ? "当前为演示会话；在「接入本机」运行 bridge 后，可直接跳转原会话窗口、打开项目或终端恢复。"
-                : "本机跳转服务（127.0.0.1:47891）未在当前电脑运行；更新并重启本地 bridge 后可启用跳转。"}
+                : isCloudBridgeFresh
+                  ? "云端仍在接收同步，但浏览器未连上本机 127.0.0.1:47891（可能在另一台设备、浏览器未允许本地网络访问，或 bridge 未重启更新）。"
+                  : "当前电脑没有运行 bridge；在「接入本机」复制最新命令运行后，即可恢复实时同步与跳转。"}
             </p>
           )}
           {jumpFeedback && <div className="feedback-banner" style={{ fontSize: 12 }}>{jumpFeedback}</div>}

@@ -204,14 +204,31 @@ describe("codex adapter sanitization", () => {
         "subagent",
         '{"subagent":{"thread_spawn":{"parent_thread_id":"desk-thread-1"}}}',
       );
+      db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+        "cli-thread-3",
+        "终端 TUI 任务",
+        deskHome,
+        180,
+        now - 1500,
+        now - 90_000,
+        "gpt-5-codex",
+        0,
+        Math.floor(now / 1000),
+        null,
+        "user",
+        "cli",
+      );
       db.close();
 
       const sessions = collectCodexSessions(now, 5);
-      assert.equal(sessions.length, 1);
-      assert.equal(sessions[0].sessionTitle, "桌面端主任务");
-      const target = getLocalTarget(sessions[0].sessionId);
-      assert.equal(target?.sessionUrl, "codex://threads/desk-thread-1");
-      assert.equal(target?.resumeCmd, "codex resume desk-thread-1");
+      assert.equal(sessions.length, 2);
+      const desk = sessions.find((s) => s.sessionTitle === "桌面端主任务");
+      const cli = sessions.find((s) => s.sessionTitle === "终端 TUI 任务");
+      assert.ok(desk && cli);
+      assert.equal(getLocalTarget(desk.sessionId)?.sessionUrl, "codex://threads/desk-thread-1");
+      assert.equal(getLocalTarget(desk.sessionId)?.resumeCmd, "codex resume desk-thread-1");
+      assert.equal(getLocalTarget(cli.sessionId)?.sessionUrl, undefined);
+      assert.equal(getLocalTarget(cli.sessionId)?.resumeCmd, "codex resume cli-thread-3");
     } finally {
       process.env.CODEX_HOME = prev;
       fs.rmSync(deskHome, { recursive: true, force: true });
