@@ -82,6 +82,8 @@ export function buildCanonicalSpawnEnv(
       .map((entry) => (entry ? path.resolve(cwd, entry) : entry))
       .join(path.delimiter);
   }
+  // Mark bridge-owned probes and managed agent subprocesses so installed user lifecycle hooks never echo back duplicate desks
+  next.KANSHAN_MANAGED_CHILD = "1";
   return next;
 }
 

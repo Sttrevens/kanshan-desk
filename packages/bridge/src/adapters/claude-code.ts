@@ -220,7 +220,7 @@ export function collectClaudeCodeSessions(
       else if (ageMs < 60_000) state = lastType === "user" ? "thinking" : "working";
       else if (ageMs < 5 * 60_000) state = "tool";
 
-      if (excludeExternalIds?.has(rawSessionId)) continue;
+      if (excludeExternalIds?.has(rawSessionId) || excludeExternalIds?.has(item.file)) continue;
 
       const sessionId = `cc:${rawSessionId.slice(0, 24)}`;
       const validCwd = isExistingDirectory(rawCwd) ? rawCwd : undefined;

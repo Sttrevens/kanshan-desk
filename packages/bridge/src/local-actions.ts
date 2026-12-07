@@ -12,10 +12,13 @@ import type {
 } from "../../shared/src/index.ts";
 import {
   buildAllowedOrigins,
+  extractBridgeToken,
   generateBridgeToken,
   isAuthorizedBridgeRequest,
   resolveBrowserOpenCommand,
+  timingSafeTokenEqual,
 } from "./bridge-auth.ts";
+import type { HookPresenceStore } from "./hook-presence.ts";
 import type { ManagedRuntimeManager } from "./runtime/manager.ts";
 import {
   getProviderDescriptor,
@@ -41,6 +44,7 @@ export interface LocalSessionTarget {
 export interface LocalActionServerOptions {
   authToken?: string;
   manager?: ManagedRuntimeManager;
+  hookPresence?: HookPresenceStore;
   onTriggerSync?: () => void;
   extraAllowedOrigins?: string[];
   onListening?: () => void;
@@ -522,6 +526,7 @@ export function startLocalActionServer(
   // Always require a non-empty pairing token on private control routes (never allow unauthenticated execution)
   const authToken = options?.authToken?.trim() || generateBridgeToken();
   const manager = options?.manager;
+  const hookPresence = options?.hookPresence;
   const allowedOrigins = buildAllowedOrigins(options?.extraAllowedOrigins);
   const fallbackOrigin = Array.from(allowedOrigins)[0] || "https://agentpet.4dgames.space";
 
@@ -554,13 +559,56 @@ export function startLocalActionServer(
       return;
     }
 
+    const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+
+    // Local non-browser lifecycle hook ingestion (`POST /hooks/event`) authenticates via `X-Bridge-Token`
+    // on 127.0.0.1; if a browser `Origin` header is present it must still be in `allowedOrigins`.
+    if (req.method === "POST" && url.pathname === "/hooks/event") {
+      if (origin && !allowedOrigins.has(origin)) {
+        res.writeHead(403, headers);
+        res.end(JSON.stringify({ ok: false, message: "Origin not allowed" }));
+        return;
+      }
+      if (!timingSafeTokenEqual(extractBridgeToken(req), authToken)) {
+        res.writeHead(401, headers);
+        res.end(JSON.stringify({ ok: false, message: "Unauthorized hook event" }));
+        return;
+      }
+      if (!hookPresence) {
+        res.writeHead(503, headers);
+        res.end(JSON.stringify({ ok: false, message: "Hook presence store not enabled" }));
+        return;
+      }
+      const body = await readJsonBody<Record<string, unknown>>(req);
+      if (!body) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "Invalid JSON body" }));
+        return;
+      }
+      const recorded = hookPresence.recordEvent(body);
+      if (!recorded.ok) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "Invalid hook payload" }));
+        return;
+      }
+      options?.onTriggerSync?.();
+      res.writeHead(200, headers);
+      res.end(
+        JSON.stringify({
+          ok: true,
+          sessionId: recorded.sessionId,
+          ended: Boolean(recorded.ended),
+        }),
+      );
+      return;
+    }
+
     if (!origin || !allowedOrigins.has(origin)) {
       res.writeHead(403, headers);
       res.end(JSON.stringify({ ok: false, message: "Origin not allowed" }));
       return;
     }
 
-    const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
     const authed = checkAuth(req);
 
     if (req.method === "GET" && url.pathname === "/health") {
@@ -627,6 +675,7 @@ export function startLocalActionServer(
             reasonUnavailable: authed ? p.reasonUnavailable : undefined,
           })),
           managedCount: authed && manager ? manager.listSnapshots().length : 0,
+          hookCount: authed && hookPresence ? hookPresence.getActiveCount() : 0,
           pendingApprovalCount: authed && manager ? manager.listPendingApprovals().length : 0,
           targets: [...managedTargets, ...targets],
         }),

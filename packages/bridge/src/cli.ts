@@ -14,9 +14,19 @@ import { collectPiDurableSessions } from "./adapters/pi.ts";
 import {
   persistBridgeToken,
   readConfiguredBridgeTokens,
+  removeBridgeRuntimeInfo,
   resolveBridgeTokenCandidate,
   resolveBrowserOpenCommand,
+  writeBridgeRuntimeInfo,
 } from "./bridge-auth.ts";
+import {
+  getHooksStatus,
+  installHooks,
+  uninstallHooks,
+  type HookToolId,
+} from "./hook-installer.ts";
+import { HookPresenceStore } from "./hook-presence.ts";
+import { runHookReporterCli } from "./hook-reporter.mjs";
 import {
   abortLocalTargetCollection,
   beginLocalTargetCollection,
@@ -218,17 +228,19 @@ export async function collectAllLocalSessions(
   customWatchers: DirectoryWatchRule[] = [],
   manager?: ManagedRuntimeManager,
   authTokens?: string[],
-  options?: { username?: string },
+  options?: { username?: string; hookPresence?: HookPresenceStore },
 ): Promise<{
   sessions: KanshanSession[];
   sources: AgentSource[];
 }> {
   const now = Date.now();
   const snapshot = captureProcessSnapshot();
-  const excludeIds = manager?.getManagedExternalIds();
+  const managedExcludeIds = manager?.getManagedExternalIds();
+  const hookPresence = options?.hookPresence;
 
   // Stage discovered local targets off-line and swap atomically after async Pi Workbench probing completes (F6)
   beginLocalTargetCollection();
+  let hookSessions: KanshanSession[] = [];
   let ks: KanshanSession[];
   let cc: KanshanSession[];
   let cx: KanshanSession[];
@@ -236,6 +248,16 @@ export async function collectAllLocalSessions(
   let pi: KanshanSession[];
   let generic: KanshanSession[];
   try {
+    // Project authoritative hook-reported sessions first and feed both active IDs and SessionEnd tombstones
+    // into passive adapter exclusion so ended sessions never resurrect as ghosts.
+    hookSessions = hookPresence ? hookPresence.toKanshanSessions(now, managedExcludeIds) : [];
+    const excludeIds = new Set<string>(managedExcludeIds ?? []);
+    if (hookPresence) {
+      for (const id of hookPresence.getExcludedExternalIds(now)) {
+        excludeIds.add(id);
+      }
+    }
+
     [ks, cc, cx, agy, pi, generic] = await Promise.all([
       Promise.resolve(collectKStationSessions(now, snapshot)),
       Promise.resolve(collectClaudeCodeSessions(now, 2, snapshot, excludeIds)),
@@ -246,7 +268,7 @@ export async function collectAllLocalSessions(
     ]);
     // Align staged local-target keys with sanitized public sessionIds BEFORE atomic commit so /health and
     // /action / /managed/adopt always match the exact sessionId synced to the room without collisions (F10/R2-2)
-    for (const passiveSession of [...ks, ...cc, ...cx, ...agy, ...pi, ...generic]) {
+    for (const passiveSession of [...hookSessions, ...ks, ...cc, ...cx, ...agy, ...pi, ...generic]) {
       const safeId = sanitizePublicSessionId(passiveSession.sessionId, {
         authTokens,
         username: options?.username,
@@ -263,7 +285,7 @@ export async function collectAllLocalSessions(
   }
 
   const managed = manager ? manager.toRedactedKanshanSessions(authTokens) : [];
-  const passive = [...ks, ...cc, ...cx, ...agy, ...pi, ...generic];
+  const passive = [...hookSessions, ...ks, ...cc, ...cx, ...agy, ...pi, ...generic];
   const combined = [...managed, ...passive];
 
   const score = (s: KanshanSession) => {
@@ -291,7 +313,60 @@ function parseArg(flag: string, fallback: string): string {
   return fallback;
 }
 
+function parseToolsFlag(): HookToolId[] | undefined {
+  const raw = parseArg("--tools", "").trim();
+  if (!raw) return undefined;
+  const aliasMap: Record<string, HookToolId> = {
+    claude: "claude-code",
+    "claude-code": "claude-code",
+    codex: "codex",
+    pi: "pi-durable",
+    "pi-durable": "pi-durable",
+  };
+  const out = raw
+    .split(",")
+    .map((item) => aliasMap[item.trim().toLowerCase()])
+    .filter((v): v is HookToolId => Boolean(v));
+  return out.length > 0 ? Array.from(new Set(out)) : undefined;
+}
+
 async function runCli(): Promise<void> {
+  const subcommand = process.argv[2];
+  if (subcommand === "hook-report") {
+    await runHookReporterCli(process.argv.slice(3));
+    return;
+  }
+  if (subcommand === "hooks") {
+    const action = process.argv[3] || "status";
+    const dryRunFlag = process.argv.includes("--dry-run");
+    const tools = parseToolsFlag();
+    if (action === "status") {
+      const list = getHooksStatus();
+      for (const item of list) {
+        console.log(
+          `[${item.installed ? "已安装" : item.detected ? "未安装" : "未检测到"}] ${item.label} (${item.tool}) -> ${item.configPath}`,
+        );
+      }
+      return;
+    }
+    if (action === "install") {
+      const results = installHooks({ dryRun: dryRunFlag, tools });
+      for (const r of results) {
+        console.log(`[${dryRunFlag ? "DRY-RUN " : ""}${r.action}] ${r.tool} -> ${r.configPath}`);
+      }
+      return;
+    }
+    if (action === "uninstall") {
+      const results = uninstallHooks({ dryRun: dryRunFlag, tools });
+      for (const r of results) {
+        console.log(`[${dryRunFlag ? "DRY-RUN " : ""}${r.action}] ${r.tool} -> ${r.configPath}`);
+      }
+      return;
+    }
+    console.error(`未知 hooks 子命令：${action}（支持 status | install | uninstall）`);
+    process.exit(1);
+  }
+
   const server = parseArg("--server", process.env.KANSHAN_SERVER_URL || "https://agentpet.4dgames.space").replace(/\/$/, "");
   const room = parseArg("--room", process.env.KANSHAN_ROOM_ID || "public-demo");
   const once = process.argv.includes("--once");
@@ -312,6 +387,7 @@ async function runCli(): Promise<void> {
   ].filter(Boolean);
 
   const manager = new ManagedRuntimeManager();
+  const hookPresence = new HookPresenceStore();
   // Always collect ALL configured pairing tokens (explicit, env, AND on-disk file, even after --rotate-token) so public sync redacts every active/stale token (F2)
   const activeAuthTokens = new Set<string>(
     readConfiguredBridgeTokens({ explicitToken: explicitToken || undefined }),
@@ -365,6 +441,7 @@ async function runCli(): Promise<void> {
         customWatchers,
         manager,
         tokenList,
+        { hookPresence },
       );
       const sessions = rawSessions.map((s) =>
         sanitizeSessionForPublicSync(s, { authTokens: tokenList }),
@@ -419,6 +496,7 @@ async function runCli(): Promise<void> {
       httpServer = await bindLocalActionServer(actionPort, {
         authToken,
         manager,
+        hookPresence,
         onTriggerSync: scheduleImmediateSync,
         extraAllowedOrigins,
       });
@@ -435,6 +513,7 @@ async function runCli(): Promise<void> {
     if (shouldPersist) {
       persistBridgeToken(authToken);
     }
+    writeBridgeRuntimeInfo(actionPort);
 
     const providers = await manager.refreshProviders(true);
     const providerLine = providers
@@ -493,6 +572,7 @@ async function runCli(): Promise<void> {
       console.log("\n[kanshan-bridge] 正在关闭托管子进程与本机服务...");
       // Stop accepting new HTTP requests BEFORE draining managed runtimes so no start/adopt sneaks in during shutdown (F4)
       httpServer?.close();
+      removeBridgeRuntimeInfo();
       await manager.shutdown();
       httpServer?.closeAllConnections?.();
       process.exit(exitCode);

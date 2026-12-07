@@ -210,7 +210,12 @@ export function collectCodexSessions(
     for (let idx = 0; idx < rows.length; idx++) {
       const row = rows[idx];
       const rawId = String(row.id).trim();
-      if (excludeExternalIds?.has(rawId)) continue;
+      if (
+        excludeExternalIds?.has(rawId) ||
+        (row.rollout_path && excludeExternalIds?.has(row.rollout_path))
+      ) {
+        continue;
+      }
       const updatedAt = Number(row.updated_at_ms) || now;
       const ageMs = now - updatedAt;
 

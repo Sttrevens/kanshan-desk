@@ -6,6 +6,7 @@ import path from "node:path";
 import { resolveExecutable } from "./runtime/providers-probe.ts";
 
 const DEFAULT_TOKEN_FILE = path.join(os.homedir(), ".kanshan-desk", "bridge-token");
+const DEFAULT_RUNTIME_FILE = path.join(os.homedir(), ".kanshan-desk", "bridge-runtime.json");
 export const BRIDGE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
 
 export const ALLOWED_BRIDGE_ORIGINS = new Set([
@@ -45,6 +46,43 @@ export function generateBridgeToken(): string {
 
 export function resolveTokenFilePath(tokenFile?: string): string {
   return tokenFile || process.env.KANSHAN_BRIDGE_TOKEN_FILE?.trim() || DEFAULT_TOKEN_FILE;
+}
+
+export function resolveRuntimeFilePath(runtimeFile?: string): string {
+  return runtimeFile || process.env.KANSHAN_BRIDGE_RUNTIME_FILE?.trim() || DEFAULT_RUNTIME_FILE;
+}
+
+export function writeBridgeRuntimeInfo(
+  port: number,
+  options?: { pid?: number; runtimeFile?: string },
+): void {
+  const file = resolveRuntimeFilePath(options?.runtimeFile);
+  const payload = {
+    port,
+    pid: options?.pid ?? process.pid,
+    startedAt: Date.now(),
+  };
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+  } catch {
+    // Non-fatal if home dir is read-only
+  }
+}
+
+export function removeBridgeRuntimeInfo(options?: { pid?: number; runtimeFile?: string }): void {
+  const file = resolveRuntimeFilePath(options?.runtimeFile);
+  const expectedPid = options?.pid ?? process.pid;
+  try {
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { pid?: number };
+    if (raw?.pid === expectedPid) {
+      fs.unlinkSync(file);
+    }
+  } catch {
+    // ignore cleanup errors
+  }
 }
 
 export function persistBridgeToken(token: string, tokenFile?: string): void {
