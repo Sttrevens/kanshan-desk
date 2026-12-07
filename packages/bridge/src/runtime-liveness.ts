@@ -11,6 +11,8 @@ export interface RunningProcessInfo {
   binBase: string;
   scriptPath: string;
   appBundle?: string;
+  /** True when the executable lives inside a macOS Frameworks/Helpers/SharedSupport/PlugIns helper bundle. */
+  isBundleHelper?: boolean;
 }
 
 export interface ProcessMatchSpec {
@@ -83,20 +85,46 @@ function parsePsLine(line: string): RunningProcessInfo | null {
   }
   if (!Number.isFinite(pid) || !args) return null;
 
-  // Match macOS .app bundle path even when bundle name contains spaces (e.g. Visual Studio Code.app)
+  // Extract argv[0] basename and optional script path for wrapper runtimes (node/bun/python),
+  // while handling macOS .app / .framework paths that contain spaces (e.g. `Codex Framework.framework`, `Visual Studio Code.app`).
+  const tokens = args.split(/\s+/);
+  const firstToken = tokens[0] || "";
+  const firstTokenBase = path.basename(firstToken).toLowerCase();
+
   let appBundle: string | undefined;
-  const appMatch = args.match(/\/([^/]+)\.app\/Contents\/MacOS\/([^\s]+)/);
-  if (appMatch) {
-    const candidateBundle = appMatch[1];
-    if (!HELPER_BUNDLE_RE.test(candidateBundle)) {
-      appBundle = candidateBundle;
+  let isBundleHelper = false;
+  let binBase = firstTokenBase;
+
+  if (args.startsWith("/") && !RUNTIME_WRAPPERS.has(firstTokenBase)) {
+    const bundleMacOsMatch = args.match(
+      /^(\/(?:[^\n](?!\s+-))*\/([^/]+)\.app\/Contents\/MacOS\/([^\n]+?))(?=\s+-|\s+\/|\s*$)/,
+    );
+    const bundleNestedMatch =
+      !bundleMacOsMatch &&
+      args.match(/^(\/(?:[^\n](?!\s+-))*\.(?:app|framework)\/[^\s]+)(?:\s|$)/);
+
+    if (bundleMacOsMatch) {
+      const execPath = bundleMacOsMatch[1].trim();
+      const candidateBundle = bundleMacOsMatch[2];
+      const execName = bundleMacOsMatch[3].trim();
+      const nestedInParentBundle = /\/(?:Frameworks|Helpers|SharedSupport|PlugIns|Resources)\//i.test(
+        execPath,
+      );
+      binBase = path.basename(execName).toLowerCase();
+      if (nestedInParentBundle || HELPER_BUNDLE_RE.test(candidateBundle)) {
+        isBundleHelper = true;
+      } else {
+        appBundle = candidateBundle;
+      }
+    } else if (bundleNestedMatch) {
+      const execPath = bundleNestedMatch[1].trim();
+      binBase = path.basename(execPath).toLowerCase();
+      if (/\/(?:Frameworks|Helpers|SharedSupport|PlugIns)\//i.test(execPath)) {
+        isBundleHelper = true;
+      }
     }
   }
 
-  // Extract argv[0] basename and optional script path for wrapper runtimes (node/bun/python)
-  const tokens = args.split(/\s+/);
-  const firstToken = tokens[0] || "";
-  const binBase = path.basename(firstToken).toLowerCase();
   let scriptPath = "";
   if (RUNTIME_WRAPPERS.has(binBase)) {
     for (let i = 1; i < tokens.length; i++) {
@@ -107,7 +135,7 @@ function parsePsLine(line: string): RunningProcessInfo | null {
     }
   }
 
-  return { pid, ppid, tty, args, binBase, scriptPath, appBundle };
+  return { pid, ppid, tty, args, binBase, scriptPath, appBundle, isBundleHelper };
 }
 
 function queryProcessCwds(pids: number[]): Map<number, string> {
@@ -171,7 +199,7 @@ export class ProcessSnapshot {
         matched.push(p);
         continue;
       }
-      if (!p.appBundle && binSet.size > 0 && binSet.has(p.binBase)) {
+      if (!p.appBundle && !p.isBundleHelper && binSet.size > 0 && binSet.has(p.binBase)) {
         matched.push(p);
         continue;
       }

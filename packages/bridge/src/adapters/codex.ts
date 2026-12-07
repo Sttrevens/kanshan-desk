@@ -23,7 +23,7 @@ const CODEX_CLI_POLICY = {
   kind: "cli" as const,
   match: {
     cliBins: ["codex"],
-    excludeArgs: /ChatGPT\.app|app-server|codex-code-mode-host/i,
+    excludeArgs: /ChatGPT\.app|app-server|exec-server|codex-code-mode-host/i,
   },
 };
 
@@ -219,7 +219,12 @@ export function collectCodexSessions(
       // Threads originated by kanshan-desk's own managed app-server are owned by ManagedRuntimeManager, never passive ghosts
       if (orig === "kanshan-desk") continue;
       const isCliOrExec = src === "cli" || src === "exec" || orig === "codex_exec" || orig === "codex_cli_rs";
-      const isDesktopOrigin = !isCliOrExec && (orig.includes("desktop") || src === "vscode");
+      // Third-party `codex app-server` clients (e.g. one-shot probes/scripts) also record `source = "vscode"`.
+      // Only classify a thread as Desktop/IDE-owned when originator is Desktop/VSCode/Codex (or legacy null originator).
+      const isDesktopOrigin =
+        !isCliOrExec &&
+        (orig.includes("desktop") ||
+          (src === "vscode" && (!orig || orig.includes("vscode") || orig.includes("codex"))));
       // If a live CLI `codex resume <id>` process explicitly names this thread, route it into CLI liveness
       // even when the thread originally started in Desktop and the Desktop app is now closed (F6).
       const explicitlyResumedByCli = isRowExplicitlyResumed(rawId);

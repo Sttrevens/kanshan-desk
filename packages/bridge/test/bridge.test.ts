@@ -704,6 +704,77 @@ describe("unified runtime process liveness gate", () => {
       fs.rmSync(repoB, { recursive: true, force: true });
     }
   });
+
+  it("never false-matches spaced macOS bundle/framework helpers as CLI runtimes and excludes third-party app-server probes from Desktop Codex", () => {
+    const macSnap = createProcessSnapshot([
+      "1006 1 ?? /Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+      "1032 1 ?? /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/browser_crashpad_handler --monitor-self",
+      "1049 1006 ?? /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/158.0/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif) --type=gpu-process",
+      "1317 1006 ?? /Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex -c forced_login_method=chatgpt exec-server",
+      "1453 1 ?? /Users/alice/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient",
+      "79804 1 ?? /Users/alice/.codex/packages/app-server-daemon/bin/codex app-server --listen unix:// --managed-daemon",
+      "8801 1 ?? /Applications/Visual Studio Code.app/Contents/MacOS/Electron /Users/alice/repo",
+      "8802 1 ttys001 /Applications/Antigravity.app/Contents/Resources/app/bin/agy --stdio",
+    ]);
+
+    assert.equal(macSnap.isAppRunning("ChatGPT"), true);
+    assert.equal(macSnap.isAppRunning("Visual Studio Code"), true);
+    assert.equal(macSnap.isAppRunning("Codex"), false);
+    assert.equal(macSnap.isAppRunning("Codex (Aperitif)"), false);
+    assert.equal(
+      macSnap.countMatchingProcesses({
+        cliBins: ["codex"],
+        excludeArgs: /ChatGPT\.app|app-server|exec-server|codex-code-mode-host/i,
+      }),
+      0,
+    );
+    // Bundled non-helper CLI inside /Contents/Resources/app/bin/ still resolves its real binary name
+    assert.equal(macSnap.countMatchingProcesses({ cliBins: ["agy"] }), 1);
+
+    // Third-party app-server client (originator="probe", source="vscode") must not appear as a Desktop Codex ghost
+    const tmpCodexHome = makeTempDir("kanshan-codex-probe-ghost-");
+    const db = new DatabaseSync(path.join(tmpCodexHome, "state_5.sqlite"));
+    db.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        cwd TEXT,
+        tokens_used INTEGER,
+        updated_at INTEGER,
+        updated_at_ms INTEGER,
+        created_at_ms INTEGER,
+        model TEXT,
+        archived INTEGER DEFAULT 0,
+        originator TEXT,
+        thread_source TEXT,
+        source TEXT
+      );
+    `);
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO threads (id, title, cwd, tokens_used, updated_at_ms, created_at_ms, model, archived, originator, thread_source, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'user', ?)`,
+    ).run("probe-thread-1", "one-shot probe", "/tmp/codex-probe-1", 100, now - 60_000, now - 120_000, "gpt-5", "probe", "vscode");
+    db.prepare(
+      `INSERT INTO threads (id, title, cwd, tokens_used, updated_at_ms, created_at_ms, model, archived, originator, thread_source, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'user', ?)`,
+    ).run("real-desktop-1", "real desktop", tmpCodexHome, 500, now - 60_000, now - 120_000, "gpt-5", "Codex Desktop", "vscode");
+    db.close();
+
+    const prevCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = tmpCodexHome;
+    try {
+      const collected = collectCodexSessions(now, 5, macSnap);
+      assert.deepEqual(
+        collected.map((s) => s.sessionId),
+        ["codex:real-desktop-1"],
+      );
+    } finally {
+      if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodexHome;
+      fs.rmSync(tmpCodexHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("bridge pairing token security and managed control API", () => {
