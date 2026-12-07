@@ -367,12 +367,12 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
     return { ok: false, error: "主题包必须是 JSON 对象。" };
   }
   const obj = raw as Record<string, unknown>;
-  const id = String(obj.id ?? "")
+  const id = (typeof obj.id === "string" ? obj.id : "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  const name = String(obj.name ?? "").trim();
+  const name = (typeof obj.name === "string" ? obj.name : "").trim();
   if (!id || !name) {
     return { ok: false, error: "主题包缺少有效的 id 或 name。" };
   }
@@ -390,13 +390,30 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
     : "office";
 
   const base = OFFICE_ZHIHU_THEME;
-  const p = (obj.palette && typeof obj.palette === "object" ? obj.palette : {}) as Record<string, string>;
+  const p = (obj.palette && typeof obj.palette === "object" ? obj.palette : {}) as Record<string, unknown>;
   const z = (obj.zones && typeof obj.zones === "object" ? obj.zones : {}) as Record<string, unknown>;
   const c = (obj.character && typeof obj.character === "object" ? obj.character : {}) as Record<string, unknown>;
-  const m = (obj.copyMap && typeof obj.copyMap === "object" ? obj.copyMap : {}) as Record<string, string>;
+  const m = (obj.copyMap && typeof obj.copyMap === "object" ? obj.copyMap : {}) as Record<string, unknown>;
+
+  const safeStr = (v: unknown, fallback: string, maxLen?: number): string => {
+    const clean = typeof v === "string" ? v.trim() : "";
+    const out = clean || fallback;
+    return maxLen !== undefined ? out.slice(0, maxLen) : out;
+  };
+
+  // Never slice CSS color strings mid-token (which breaks CanvasGradient.addColorStop); reject invalid/overlong values by falling back cleanly (R2-3)
+  const safeColor = (v: unknown, fallback: string): string => {
+    if (typeof v !== "string") return fallback;
+    const clean = v.trim();
+    if (!clean || clean.length > 120 || /[;{}\r\n]|url\s*\(/i.test(clean)) return fallback;
+    return clean;
+  };
+
+  const toFiniteNum = (v: unknown): number =>
+    typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
 
   const clamp01 = (v: unknown, fallback: number) => {
-    const n = Number(v);
+    const n = toFiniteNum(v);
     return Number.isFinite(n) ? Math.min(0.95, Math.max(0.05, n)) : fallback;
   };
 
@@ -410,11 +427,13 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
   });
 
   const wsRaw = (z.wallScreen && typeof z.wallScreen === "object" ? z.wallScreen : {}) as Record<string, unknown>;
+  const wsW = toFiniteNum(wsRaw.w);
+  const wsH = toFiniteNum(wsRaw.h);
   const wallScreen: RectNorm = {
     x: clamp01(wsRaw.x, baseZones.wallScreen.x),
     y: clamp01(wsRaw.y, baseZones.wallScreen.y),
-    w: Math.min(0.6, Math.max(0.24, Number(wsRaw.w) || baseZones.wallScreen.w)),
-    h: Math.min(0.35, Math.max(0.16, Number(wsRaw.h) || baseZones.wallScreen.h)),
+    w: Math.min(0.6, Math.max(0.24, Number.isFinite(wsW) && wsW > 0 ? wsW : baseZones.wallScreen.w)),
+    h: Math.min(0.35, Math.max(0.16, Number.isFinite(wsH) && wsH > 0 ? wsH : baseZones.wallScreen.h)),
   };
 
   const pt = (val: unknown, fb: PointNorm): PointNorm => {
@@ -440,10 +459,21 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
     ? (c.workProp as (typeof validProps)[number])
     : "laptop";
 
+  const validPokeLines = Array.isArray(obj.pokeLines)
+    ? obj.pokeLines
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x) => x.trim().slice(0, 60))
+        .slice(0, 6)
+    : [];
+
+  const surface = safeColor(p.surface, base.palette.surface);
+  const surfaceMuted = safeColor(p.surfaceMuted, base.palette.surfaceMuted);
+  const border = safeColor(p.border, base.palette.border);
+
   const theme: ThemePack = {
     id,
     name: name.slice(0, 32),
-    tagline: String(obj.tagline ?? `${name}陪伴主题`).slice(0, 80),
+    tagline: safeStr(obj.tagline, `${name}陪伴主题`, 80),
     kind: "custom",
     proceduralStyle,
     backdropImage:
@@ -452,22 +482,22 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
         ? obj.backdropImage
         : styleDefault?.backdropImage,
     palette: {
-      pageBg: p.pageBg || base.palette.pageBg,
-      surface: p.surface || base.palette.surface,
-      surfaceMuted: p.surfaceMuted || base.palette.surfaceMuted,
-      border: p.border || base.palette.border,
-      ink: p.ink || base.palette.ink,
-      inkSecondary: p.inkSecondary || base.palette.inkSecondary,
-      accent: p.accent || base.palette.accent,
-      floorPrimary: p.floorPrimary || p.surfaceMuted || base.palette.floorPrimary,
-      floorSecondary: p.floorSecondary || p.border || base.palette.floorSecondary,
-      wallPrimary: p.wallPrimary || p.surface || base.palette.wallPrimary,
-      wallTrim: p.wallTrim || p.border || base.palette.wallTrim,
-      ambientGlow: p.ambientGlow || base.palette.ambientGlow,
+      pageBg: safeColor(p.pageBg, base.palette.pageBg),
+      surface,
+      surfaceMuted,
+      border,
+      ink: safeColor(p.ink, base.palette.ink),
+      inkSecondary: safeColor(p.inkSecondary, base.palette.inkSecondary),
+      accent: safeColor(p.accent, base.palette.accent),
+      floorPrimary: safeColor(p.floorPrimary, safeColor(p.surfaceMuted, base.palette.floorPrimary)),
+      floorSecondary: safeColor(p.floorSecondary, safeColor(p.border, base.palette.floorSecondary)),
+      wallPrimary: safeColor(p.wallPrimary, safeColor(p.surface, base.palette.wallPrimary)),
+      wallTrim: safeColor(p.wallTrim, safeColor(p.border, base.palette.wallTrim)),
+      ambientGlow: safeColor(p.ambientGlow, base.palette.ambientGlow),
     },
     zones: {
       wallScreen,
-      wallScreenTitle: String(z.wallScreenTitle ?? baseZones.wallScreenTitle).slice(0, 24),
+      wallScreenTitle: safeStr(z.wallScreenTitle, baseZones.wallScreenTitle, 24),
       desks,
       breakSpot: pt(z.breakSpot, baseZones.breakSpot),
       loungeSpot: pt(z.loungeSpot, baseZones.loungeSpot),
@@ -475,22 +505,19 @@ export function validateThemePack(raw: unknown): { ok: true; theme: ThemePack } 
     },
     character: {
       accessory,
-      breakItemLabel: String(c.breakItemLabel ?? "递杯热饮").slice(0, 12),
+      breakItemLabel: safeStr(c.breakItemLabel, "递杯热饮", 12),
       workProp,
     },
     copyMap: {
-      idle: m.idle || base.copyMap.idle,
-      working: m.working || base.copyMap.working,
-      thinking: m.thinking || base.copyMap.thinking,
-      tool: m.tool || base.copyMap.tool,
-      needs_action: m.needs_action || base.copyMap.needs_action,
-      error: m.error || base.copyMap.error,
-      complete: m.complete || base.copyMap.complete,
+      idle: safeStr(m.idle, base.copyMap.idle, 80),
+      working: safeStr(m.working, base.copyMap.working, 80),
+      thinking: safeStr(m.thinking, base.copyMap.thinking, 80),
+      tool: safeStr(m.tool, base.copyMap.tool, 80),
+      needs_action: safeStr(m.needs_action, base.copyMap.needs_action, 80),
+      error: safeStr(m.error, base.copyMap.error, 80),
+      complete: safeStr(m.complete, base.copyMap.complete, 80),
     },
-    pokeLines:
-      Array.isArray(obj.pokeLines) && obj.pokeLines.length > 0
-        ? obj.pokeLines.map((x) => String(x).slice(0, 60)).slice(0, 6)
-        : base.pokeLines,
+    pokeLines: validPokeLines.length > 0 ? validPokeLines : base.pokeLines,
     createdBy:
       obj.createdBy === "mcp" || obj.createdBy === "ai-workshop" ? obj.createdBy : "mcp",
   };
@@ -510,7 +537,7 @@ export function synthesizeThemeFromPrompt(prompt: string, createdBy: "mcp" | "ai
     };
   }
 
-  if (/太空|星舰|飞船|宇宙|赛博|空间站|轨道|舰桥|space|starship|cyber/.test(lower)) {
+  if (/太空|星舰|飞船|宇宙|赛博|空间站|轨道|舰桥|space|starship|orbital|cyber/.test(lower)) {
     return {
       ...STARSHIP_BRIDGE_THEME,
       id: `starship-${Date.now().toString(36).slice(-4)}`,

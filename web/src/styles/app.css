@@ -140,6 +140,12 @@
   cursor: default;
 }
 
+.lang-toggle-btn {
+  padding: 7px 10px;
+  font-size: 12px;
+  letter-spacing: 0.01em;
+}
+
 .oauth-login-btn {
   text-decoration: none;
   border-color: var(--accent);
@@ -1262,6 +1268,12 @@
   word-break: break-all;
   max-height: 120px;
   overflow-y: auto;
+}
+
+.approval-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .new-task-sheet {

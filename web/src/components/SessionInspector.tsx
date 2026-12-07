@@ -22,19 +22,22 @@ import {
   X,
 } from "lucide-react";
 import {
-  SOURCE_META,
   formatTokens,
   type KanshanSession,
   type ManagedPermissionMode,
   type ProgressionSummary,
   type ThemePack,
+  type ZhihuRescueNote,
 } from "../../../packages/shared/src/index.ts";
-import { COPY } from "../copy.ts";
-import type {
-  LocalBridgeState,
-  ManagedMessage,
-  ManagedSessionSnapshot,
+import {
+  computeLocalTargetActions,
+  ownGet,
+  resolveAdoptPermissionMode,
+  type LocalBridgeState,
+  type ManagedMessage,
+  type ManagedSessionSnapshot,
 } from "../hooks/useLocalBridge.ts";
+import { localizeSourceMeta, useI18n } from "../i18n.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { NewTaskSheet } from "./NewTaskSheet.tsx";
 import { SimpleMarkdown } from "./SimpleMarkdown.tsx";
@@ -67,10 +70,50 @@ function formatClock(ts: number): string {
   }
 }
 
+function RescueNoteBox({ note }: { note: ZhihuRescueNote }) {
+  const { copy } = useI18n();
+  return (
+    <div className="rescue-box">
+      <div className="session-row-top">
+        <strong style={{ fontSize: 12 }}>
+          {note.mode === "zhida_api"
+            ? copy.rescueModeZhida
+            : note.mode === "zhihu_search"
+              ? copy.rescueModeSearch
+              : note.mode === "hot_grounded"
+                ? copy.rescueModeHot
+                : copy.rescueModeUnconfigured}
+        </strong>
+        <span className="panel-sub" style={{ fontSize: 11 }}>
+          {note.query.slice(0, 18)}
+        </span>
+      </div>
+      <SimpleMarkdown text={note.answer} />
+      {note.references.length > 0 && (
+        <div className="ref-links">
+          {note.references.slice(0, 3).map((ref, idx) => (
+            <a
+              key={`${ref.url}-${idx}`}
+              href={ref.url}
+              target="_blank"
+              rel="noreferrer"
+              className="ref-link"
+            >
+              {ref.title}{" "}
+              <ExternalLink size={11} style={{ verticalAlign: "-1px" }} />
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DiffViewer({ diff }: { diff: string }) {
+  const { copy } = useI18n();
   const lines = diff.split("\n");
   return (
-    <div className="diff-viewer" role="region" aria-label="本机代码改动">
+    <div className="diff-viewer" role="region" aria-label={copy.inspectorDiffRegionAria}>
       {lines.map((line, i) => {
         const cls =
           line.startsWith("+") && !line.startsWith("+++")
@@ -97,6 +140,7 @@ function ManagedMessageBubble({
   msg: ManagedMessage;
   onRescueError?: () => void;
 }) {
+  const { copy } = useI18n();
   const [expanded, setExpanded] = useState(false);
 
   if (msg.role === "user") {
@@ -111,7 +155,7 @@ function ManagedMessageBubble({
     if (!msg.text.trim()) return null;
     return (
       <details className="chat-reasoning" open={msg.streaming}>
-        <summary>{msg.streaming ? "正在思考" : "思考过程"}</summary>
+        <summary>{msg.streaming ? copy.msgThinkingLive : copy.msgThinkingDone}</summary>
         <div className="chat-reasoning-body">{msg.text}</div>
       </details>
     );
@@ -119,16 +163,16 @@ function ManagedMessageBubble({
 
   if (msg.role === "tool") {
     const parts = msg.text.split("\n---\n");
-    const head = parts[0] || msg.title || "工具调用";
+    const head = parts[0] || msg.title || copy.msgToolFallback;
     const output = parts.slice(1).join("\n---\n");
     const statusText =
       msg.toolStatus === "running"
-        ? "执行中"
+        ? copy.msgToolRunning
         : msg.toolStatus === "failed"
-          ? "失败"
+          ? copy.msgToolFailed
           : msg.toolStatus === "declined"
-            ? "已拒绝"
-            : "完成";
+            ? copy.msgToolDeclined
+            : copy.msgToolCompleted;
     return (
       <div className={`chat-tool status-${msg.toolStatus || "completed"}`}>
         <button
@@ -138,7 +182,7 @@ function ManagedMessageBubble({
         >
           <span className="chat-tool-left">
             <Wrench size={12} />
-            <strong>{msg.toolName || "工具"}</strong>
+            <strong>{msg.toolName || copy.msgToolNameFallback}</strong>
             <span className="chat-tool-cmd">{head}</span>
           </span>
           <span className="chat-tool-status">{statusText}</span>
@@ -156,7 +200,7 @@ function ManagedMessageBubble({
         {onRescueError && (
           <button type="button" className="ghost-btn" style={{ marginTop: 6 }} onClick={onRescueError}>
             <Search size={12} />
-            <span>{COPY.inspectorRescue}</span>
+            <span>{copy.inspectorRescue}</span>
           </button>
         )}
       </div>
@@ -169,7 +213,7 @@ function ManagedMessageBubble({
 
   return (
     <div className={`chat-msg role-assistant ${msg.streaming ? "streaming" : ""}`}>
-      <SimpleMarkdown text={msg.text || (msg.streaming ? "正在生成" : "")} />
+      <SimpleMarkdown text={msg.text || (msg.streaming ? copy.msgGenerating : "")} />
     </div>
   );
 }
@@ -189,23 +233,84 @@ export function SessionInspector({
   onPoke,
   onRescue,
 }: SessionInspectorProps) {
-  const selected = sessions.find((s) => s.sessionId === selectedId) ?? sessions[0] ?? null;
-  const selectedManaged: ManagedSessionSnapshot | undefined = selected
-    ? localBridge.managedSessions[selected.sessionId]
-    : undefined;
+  const { lang, copy } = useI18n();
+  // Never fall back to an unrelated session when detailOpen targets a newly created/adopted session still syncing (R2-2)
+  const exactSession = selectedId ? sessions.find((s) => s.sessionId === selectedId) ?? null : null;
+  const selected = detailOpen && selectedId ? exactSession : exactSession ?? sessions[0] ?? null;
+  const selectedManaged: ManagedSessionSnapshot | undefined = selectedId
+    ? ownGet(localBridge.managedSessions, selectedId)
+    : selected
+      ? ownGet(localBridge.managedSessions, selected.sessionId)
+      : undefined;
 
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [pairDraft, setPairDraft] = useState("");
+  const [pairError, setPairError] = useState<string | null>(null);
   const [jumpFeedback, setJumpFeedback] = useState<string | null>(null);
   const [jumpBusy, setJumpBusy] = useState(false);
-  const [composerText, setComposerText] = useState("");
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
   const [sendBusy, setSendBusy] = useState(false);
-  const [adoptMode, setAdoptMode] = useState<ManagedPermissionMode>("ask");
+  // Scope interrupt busy state per session so a pending Stop on session A never disables Stop on session B (R2-2)
+  const [interruptBusyBySession, setInterruptBusyBySession] = useState<Record<string, boolean>>({});
+  const [adoptModesBySession, setAdoptModesBySession] = useState<
+    Record<string, ManagedPermissionMode>
+  >({});
   const [detailView, setDetailView] = useState<"chat" | "diff">("chat");
   const threadBottomRef = useRef<HTMLDivElement | null>(null);
 
+  const activeSessionKey = selected?.sessionId ?? "__none__";
+  const activeSessionKeyRef = useRef(activeSessionKey);
+  activeSessionKeyRef.current = activeSessionKey;
+  const composerText = ownGet(draftsBySession, activeSessionKey) ?? "";
+  const interruptBusy = selectedManaged ? Boolean(ownGet(interruptBusyBySession, selectedManaged.sessionId)) : false;
+
+  const selectedLocalTarget = selected ? ownGet(localBridge.localTargets, selected.sessionId) : undefined;
+  const adoptProviderInfo = selectedLocalTarget?.managedProvider
+    ? localBridge.providers.find((p) => p.id === selectedLocalTarget.managedProvider)
+    : undefined;
+  const adoptSupportedModes: ManagedPermissionMode[] =
+    adoptProviderInfo?.supportedPermissionModes && adoptProviderInfo.supportedPermissionModes.length > 0
+      ? adoptProviderInfo.supportedPermissionModes
+      : [];
+  const { mode: adoptMode, supported: adoptModeSupported } = resolveAdoptPermissionMode(
+    ownGet(adoptModesBySession, activeSessionKey),
+    adoptSupportedModes,
+  );
+  const setAdoptMode = (next: ManagedPermissionMode) => {
+    setAdoptModesBySession((prev) => ({ ...prev, [activeSessionKey]: next }));
+  };
+  const setComposerText = (next: string) => {
+    setDraftsBySession((prev) => ({ ...prev, [activeSessionKey]: next }));
+    // Pin the currently displayed adoption permission mode as soon as the user drafts under it
+    // so a background capability refresh can never silently switch/widen the submitted permission (F4)
+    if (!selectedManaged && adoptSupportedModes.length > 0) {
+      setAdoptModesBySession((prev) =>
+        ownGet(prev, activeSessionKey) ? prev : { ...prev, [activeSessionKey]: adoptMode },
+      );
+    }
+  };
+
+  // Pin initial displayed adoption mode for passive adoptable sessions once capabilities are known (F4)
   useEffect(() => {
-    setJumpFeedback(null);
+    if (!selected || selectedManaged || adoptSupportedModes.length === 0) return;
+    setAdoptModesBySession((prev) =>
+      ownGet(prev, selected.sessionId) ? prev : { ...prev, [selected.sessionId]: adoptSupportedModes[0] },
+    );
+  }, [selected?.sessionId, selectedManaged, adoptSupportedModes.join(",")]);
+  const renderedAdoptModes: ManagedPermissionMode[] =
+    adoptSupportedModes.length > 0
+      ? adoptSupportedModes.includes(adoptMode)
+        ? adoptSupportedModes
+        : [adoptMode, ...adoptSupportedModes]
+      : [adoptMode];
+
+  const preserveFeedbackForSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (preserveFeedbackForSessionRef.current === selected?.sessionId) {
+      preserveFeedbackForSessionRef.current = null;
+    } else {
+      setJumpFeedback(null);
+    }
     setDetailView("chat");
   }, [selected?.sessionId]);
 
@@ -228,69 +333,146 @@ export function SessionInspector({
 
   const handleCopyResume = async (sessionId: string) => {
     setJumpFeedback(null);
+    const reqPairingKey = prevPairingKeyRef.current;
     const cmd = await localBridge.fetchResumeCmd(sessionId);
+    if (prevPairingKeyRef.current !== reqPairingKey) return;
     if (!cmd) {
-      setJumpFeedback("该会话没有命令行恢复指令。");
+      setJumpFeedback(copy.inspectorNoResumeCmd);
       return;
     }
     try {
       await navigator.clipboard.writeText(cmd);
-      setJumpFeedback(`已复制恢复命令：${cmd}`);
+      if (prevPairingKeyRef.current !== reqPairingKey) return;
+      setJumpFeedback(`${copy.inspectorCopiedResumePrefix}${cmd}`);
     } catch {
-      setJumpFeedback(`恢复命令：${cmd}`);
+      if (prevPairingKeyRef.current !== reqPairingKey) return;
+      setJumpFeedback(`${copy.inspectorResumeCmdPrefix}${cmd}`);
     }
   };
 
   const handleSendManaged = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!selectedManaged) return;
-    const text = composerText.trim();
+    const reqPairingKey = prevPairingKeyRef.current;
+    const targetSessionId = selectedManaged.sessionId;
+    const text = (ownGet(draftsBySession, targetSessionId) ?? "").trim();
     if (!text || sendBusy) return;
     setSendBusy(true);
     setJumpFeedback(null);
-    setComposerText("");
-    const res = await localBridge.sendManagedMessage(selectedManaged.sessionId, text);
+    setDraftsBySession((prev) => ({ ...prev, [targetSessionId]: "" }));
+    const res = await localBridge.sendManagedMessage(targetSessionId, text);
+    // Never restore drafts, clear newer-pairing busy state, or surface stale errors after the bridge pairing endpoint/token switched (F9)
+    if (prevPairingKeyRef.current !== reqPairingKey) return;
+    setSendBusy(false);
     if (!res.ok && res.message) {
       setJumpFeedback(res.message);
-      setComposerText(text);
+      setDraftsBySession((prev) => ({ ...prev, [targetSessionId]: text }));
     }
-    setSendBusy(false);
   };
 
   const handleAdoptSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selected) return;
-    const text = composerText.trim();
-    if (!text || sendBusy) return;
+    const reqPairingKey = prevPairingKeyRef.current;
+    const targetSessionId = selected.sessionId;
+    const text = (ownGet(draftsBySession, targetSessionId) ?? "").trim();
+    if (!text || !adoptModeSupported || sendBusy) return;
     setSendBusy(true);
     setJumpFeedback(null);
     const res = await localBridge.adoptSession({
-      sessionId: selected.sessionId,
+      sessionId: targetSessionId,
       prompt: text,
       permissionMode: adoptMode,
     });
+    if (prevPairingKeyRef.current !== reqPairingKey) return;
     setSendBusy(false);
-    if (res.ok && res.session) {
-      setComposerText("");
+    if (res.session) {
+      setDraftsBySession((prev) => ({ ...prev, [targetSessionId]: "" }));
+      setAdoptModesBySession((prev) => {
+        const next = { ...prev };
+        delete next[targetSessionId];
+        return next;
+      });
+      if (!res.ok && res.message) {
+        preserveFeedbackForSessionRef.current = res.session.sessionId;
+        setJumpFeedback(res.message);
+      }
       onSelect(res.session.sessionId, true);
     } else {
-      setJumpFeedback(res.message || "接管外部会话失败。");
+      setJumpFeedback(res.message || copy.inspectorAdoptFail);
+    }
+  };
+
+  const handleInterruptManaged = async () => {
+    if (!selectedManaged) return;
+    const reqPairingKey = prevPairingKeyRef.current;
+    const targetSessionId = selectedManaged.sessionId;
+    if (ownGet(interruptBusyBySession, targetSessionId)) return;
+    setInterruptBusyBySession((prev) => ({ ...prev, [targetSessionId]: true }));
+    setJumpFeedback(null);
+    try {
+      const res = await localBridge.interruptManagedSession(targetSessionId);
+      if (
+        prevPairingKeyRef.current === reqPairingKey &&
+        !res.ok &&
+        activeSessionKeyRef.current === targetSessionId
+      ) {
+        setJumpFeedback(res.message || copy.bridgeErrInterruptFail);
+      }
+    } finally {
+      if (prevPairingKeyRef.current === reqPairingKey) {
+        setInterruptBusyBySession((prev) => {
+          if (!prev[targetSessionId]) return prev;
+          const next = { ...prev };
+          delete next[targetSessionId];
+          return next;
+        });
+      }
     }
   };
 
   const handleCloseManaged = async () => {
     if (!selectedManaged) return;
-    await localBridge.closeManagedSession(selectedManaged.sessionId);
-    onCloseDetail();
+    const reqPairingKey = prevPairingKeyRef.current;
+    setJumpFeedback(null);
+    const res = await localBridge.closeManagedSession(selectedManaged.sessionId);
+    if (prevPairingKeyRef.current !== reqPairingKey) return;
+    if (res.ok) {
+      onCloseDetail();
+    } else {
+      setJumpFeedback(res.message || copy.bridgeErrCloseFail);
+    }
   };
 
-  // New Task Sheet view
-  if (newTaskOpen) {
+  // Reset open new-task form and unsent drafts whenever bridge pairing endpoint or token changes (F5)
+  const pairingKey = `${localBridge.bridgeUrl}:${localBridge.bridgeToken}`;
+  const prevPairingKeyRef = useRef(pairingKey);
+  useEffect(() => {
+    if (prevPairingKeyRef.current !== pairingKey) {
+      prevPairingKeyRef.current = pairingKey;
+      setNewTaskOpen(false);
+      setSendBusy(false);
+      setDraftsBySession({});
+      setInterruptBusyBySession({});
+      setAdoptModesBySession({});
+      setJumpFeedback(null);
+    }
+  }, [pairingKey]);
+
+  // Keep NewTaskSheet mounted across transient /health blips for the same pairing so drafts survive (R2-1),
+  // while still closing & remounting via `pairingKey` whenever bridgeUrl or bridgeToken changes (F5).
+  // Use App-level `localBridge.startBusy` so tab switches (Office <-> Workshop) can never drop the in-flight Start lock (F9).
+  if (newTaskOpen && Boolean(localBridge.bridgeToken)) {
     return (
       <NewTaskSheet
+        key={pairingKey}
+        authenticated={localBridge.authenticated}
+        startPending={localBridge.startBusy}
         providers={localBridge.providers}
         workspaces={localBridge.workspaces}
-        onClose={() => setNewTaskOpen(false)}
+        onClose={() => {
+          if (!localBridge.startBusy) setNewTaskOpen(false);
+        }}
         onStart={localBridge.startManagedSession}
         onCreated={(created) => {
           setNewTaskOpen(false);
@@ -301,9 +483,9 @@ export function SessionInspector({
   }
 
   // Level-2 Drill-Down: LIVE MANAGED THREAD VIEW (T3 Code Control Plane, Zero Black Box!)
-  if (detailOpen && selected && selectedManaged) {
-    const meta = SOURCE_META[selectedManaged.provider];
-    const localTarget = localBridge.localTargets[selectedManaged.sessionId];
+  if (detailOpen && selectedManaged) {
+    const meta = localizeSourceMeta(selectedManaged.provider, lang);
+    const localTarget = ownGet(localBridge.localTargets, selectedManaged.sessionId);
     const canFolder = Boolean(localTarget?.canOpenFolder);
     const hasDiff = Boolean(selectedManaged.latestDiff);
 
@@ -312,10 +494,12 @@ export function SessionInspector({
         <div className="drill-head">
           <button type="button" className="back-btn" onClick={onCloseDetail}>
             <ArrowLeft size={14} />
-            <span>全部工位 ({sessions.length})</span>
+            <span>
+              {copy.inspectorAllDesks} ({sessions.length})
+            </span>
           </button>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span className="mode-tag managed">{COPY.managedTag}</span>
+            <span className="mode-tag managed">{copy.managedTag}</span>
             <span className="source-chip" style={{ background: meta.badgeColor }}>
               {meta.shortLabel}
             </span>
@@ -362,20 +546,22 @@ export function SessionInspector({
               <button
                 type="button"
                 className="danger-btn compact-btn"
-                onClick={() => localBridge.interruptManagedSession(selectedManaged.sessionId)}
+                disabled={interruptBusy}
+                aria-busy={interruptBusy}
+                onClick={handleInterruptManaged}
               >
                 <Square size={11} />
-                <span>{COPY.managedStopAction}</span>
+                <span>{copy.managedStopAction}</span>
               </button>
             )}
             <button
               type="button"
               className="ghost-btn compact-btn"
               onClick={handleCloseManaged}
-              title="关闭并结束该托管进程"
+              title={copy.inspectorManagedCloseTitle}
             >
               <X size={12} />
-              <span>{COPY.managedCloseAction}</span>
+              <span>{copy.managedCloseAction}</span>
             </button>
           </div>
         </div>
@@ -396,7 +582,7 @@ export function SessionInspector({
               onClick={() => setDetailView("chat")}
             >
               <MessageSquare size={12} />
-              <span>{COPY.diffTabChat}</span>
+              <span>{copy.diffTabChat}</span>
             </button>
             <button
               type="button"
@@ -404,7 +590,7 @@ export function SessionInspector({
               onClick={() => setDetailView("diff")}
             >
               <FileDiff size={12} />
-              <span>{COPY.diffTabCode}</span>
+              <span>{copy.diffTabCode}</span>
             </button>
           </div>
         )}
@@ -415,20 +601,22 @@ export function SessionInspector({
           <div className="chat-thread" role="log" aria-live="polite">
             {selectedManaged.messages.length === 0 ? (
               <p className="panel-sub" style={{ fontSize: 12 }}>
-                已连接到本机托管进程，等待输出。
+                {copy.inspectorManagedWaiting}
               </p>
             ) : (
               selectedManaged.messages.map((m) => (
                 <ManagedMessageBubble
                   key={m.id}
                   msg={m}
-                  onRescueError={m.role === "error" ? () => onRescue(selected) : undefined}
+                  onRescueError={m.role === "error" && selected ? () => onRescue(selected) : undefined}
                 />
               ))
             )}
             <div ref={threadBottomRef} />
           </div>
         )}
+
+        {selected?.rescueNote && <RescueNoteBox note={selected.rescueNote} />}
 
         {jumpFeedback && <div className="feedback-banner" style={{ fontSize: 12 }}>{jumpFeedback}</div>}
 
@@ -440,8 +628,8 @@ export function SessionInspector({
             disabled={selectedManaged.exited || sendBusy}
             placeholder={
               selectedManaged.exited
-                ? "该托管进程已退出"
-                : COPY.managedComposerPlaceholder
+                ? copy.inspectorManagedExited
+                : copy.managedComposerPlaceholder
             }
             onChange={(e) => setComposerText(e.target.value)}
             onKeyDown={(e) => {
@@ -453,17 +641,19 @@ export function SessionInspector({
           />
           <div className="composer-footer">
             <span className="panel-sub" style={{ fontSize: 11 }}>
-              数据直连本机 127.0.0.1
+              {copy.inspectorLocalLoopbackNote}
             </span>
             <div style={{ display: "inline-flex", gap: 6 }}>
               {selectedManaged.canInterrupt && (
                 <button
                   type="button"
                   className="danger-btn compact-btn"
-                  onClick={() => localBridge.interruptManagedSession(selectedManaged.sessionId)}
+                  disabled={interruptBusy}
+                  aria-busy={interruptBusy}
+                  onClick={handleInterruptManaged}
                 >
                   <Square size={11} />
-                  <span>{COPY.managedStopAction}</span>
+                  <span>{copy.managedStopAction}</span>
                 </button>
               )}
               <button
@@ -473,7 +663,7 @@ export function SessionInspector({
                 aria-busy={sendBusy}
               >
                 <Send size={12} />
-                <span>{COPY.managedSendAction}</span>
+                <span>{copy.managedSendAction}</span>
               </button>
             </div>
           </div>
@@ -482,14 +672,37 @@ export function SessionInspector({
     );
   }
 
+  // Waiting state when detail view targets a newly started/adopted session not yet synced over SSE/room (R2-2)
+  if (detailOpen && selectedId && !selected && !selectedManaged) {
+    return (
+      <div className="managed-drawer">
+        <div className="drill-head">
+          <button type="button" className="back-btn" onClick={onCloseDetail}>
+            <ArrowLeft size={14} />
+            <span>
+              {copy.inspectorAllDesks} ({sessions.length})
+            </span>
+          </button>
+          <span className="mode-tag managed">{copy.managedTag}</span>
+        </div>
+        <p className="panel-sub" style={{ fontSize: 12, padding: "12px 4px" }}>
+          {copy.inspectorManagedWaiting}
+        </p>
+      </div>
+    );
+  }
+
   // Level-2 Drill-Down: PASSIVE OBSERVER / ADOPTABLE SESSION VIEW
   if (detailOpen && selected) {
-    const meta = SOURCE_META[selected.source];
-    const localTarget = localBridge.localTargets[selected.sessionId];
-    const canSessionUrl = Boolean(localTarget?.canOpenSessionUrl);
-    const canFocus = Boolean(localTarget?.canFocusApp);
-    const canFolder = Boolean(localTarget?.canOpenFolder);
-    const canResume = Boolean(localTarget?.canResumeTerminal);
+    const meta = localizeSourceMeta(selected.source, lang);
+    const localTarget = ownGet(localBridge.localTargets, selected.sessionId);
+    const {
+      canSessionUrl,
+      canFocus,
+      canFolder,
+      canResume,
+      canCopyResume: hasResumeCmd,
+    } = computeLocalTargetActions(localTarget);
     const canAdopt = Boolean(
       localBridge.localOnline &&
         localBridge.authenticated &&
@@ -504,10 +717,12 @@ export function SessionInspector({
         <div className="drill-head">
           <button type="button" className="back-btn" onClick={onCloseDetail}>
             <ArrowLeft size={14} />
-            <span>全部工位 ({sessions.length})</span>
+            <span>
+              {copy.inspectorAllDesks} ({sessions.length})
+            </span>
           </button>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span className="mode-tag observer">{COPY.observerTag}</span>
+            <span className="mode-tag observer">{copy.observerTag}</span>
             <span className="source-chip" style={{ background: meta.badgeColor }}>
               {meta.label}
             </span>
@@ -525,7 +740,11 @@ export function SessionInspector({
               </span>
             )}
             <span>{formatTokens(selected.tokensUsed)} tokens</span>
-            <span>交付 {selected.completedTasks} 轮</span>
+            <span>
+              {copy.inspectorDeliveredPrefix}
+              {selected.completedTasks}
+              {copy.inspectorDeliveredSuffix}
+            </span>
           </div>
           {selected.currentTask && selected.currentTask !== selected.sessionTitle && (
             <p className="drill-task-box">{selected.currentTask}</p>
@@ -535,38 +754,55 @@ export function SessionInspector({
         {canAdopt && (
           <form className="adopt-box" onSubmit={handleAdoptSend}>
             <div className="section-mini-head" style={{ marginBottom: 4 }}>
-              <span>{COPY.adoptComposerTitle}</span>
+              <span>{copy.adoptComposerTitle}</span>
               <select
                 className="mini-select"
                 value={adoptMode}
-                aria-label="接管权限模式"
+                aria-label={copy.inspectorAdoptPermAria}
                 onChange={(e) => setAdoptMode(e.target.value as ManagedPermissionMode)}
               >
-                <option value="ask">逐项确认</option>
-                <option value="workspace-write">目录内读写</option>
-                <option value="read-only">只读分析</option>
+                {renderedAdoptModes.map((m) => (
+                  <option
+                    key={m}
+                    value={m}
+                    disabled={adoptSupportedModes.length > 0 && !adoptSupportedModes.includes(m)}
+                  >
+                    {m === "ask"
+                      ? copy.permAskLabel
+                      : m === "workspace-write"
+                        ? copy.permWriteLabel
+                        : m === "host-write"
+                          ? copy.permHostWriteLabel
+                          : copy.permReadLabel}
+                  </option>
+                ))}
               </select>
             </div>
+            {!adoptModeSupported && (
+              <div className="feedback-banner error-tone" style={{ fontSize: 12, marginBottom: 6 }}>
+                {copy.newTaskModeUnavailable}
+              </div>
+            )}
             <textarea
               className="composer-textarea"
               rows={2}
               value={composerText}
               disabled={sendBusy}
-              placeholder={COPY.adoptComposerPlaceholder}
+              placeholder={copy.adoptComposerPlaceholder}
               onChange={(e) => setComposerText(e.target.value)}
             />
             <div className="composer-footer">
               <span className="panel-sub" style={{ fontSize: 11 }}>
-                保留原会话上下文，切为网页内实时托管
+                {copy.inspectorAdoptSubnote}
               </span>
               <button
                 type="submit"
                 className="primary-btn compact-btn"
-                disabled={!composerText.trim() || sendBusy}
+                disabled={!composerText.trim() || !adoptModeSupported || sendBusy}
                 aria-busy={sendBusy}
               >
                 <Send size={12} />
-                <span>{COPY.adoptComposerAction}</span>
+                <span>{copy.adoptComposerAction}</span>
               </button>
             </div>
           </form>
@@ -574,17 +810,17 @@ export function SessionInspector({
 
         <div className="detail-section">
           <div className="section-mini-head">
-            <span>定位与跳转</span>
+            <span>{copy.inspectorLocalJumpTitle}</span>
             <span className={`local-dot-label ${localBridge.localOnline && localBridge.authenticated ? "on" : ""}`}>
               {localBridge.localOnline
                 ? localBridge.authenticated
-                  ? "本机已配对"
-                  : "待输入配对口令"
+                  ? copy.inspectorLocalPaired
+                  : copy.inspectorLocalPairNeeded
                 : selected.isDemo
-                  ? "演示会话"
+                  ? copy.inspectorLocalDemo
                   : isCloudBridgeFresh
-                    ? "未连本机控制"
-                    : "本机桥接离线"}
+                    ? copy.inspectorLocalCloudOnly
+                    : copy.inspectorLocalOffline}
             </span>
           </div>
           {localBridge.localOnline && localBridge.authenticated && localTarget ? (
@@ -598,7 +834,11 @@ export function SessionInspector({
                     onClick={() => handleLocalAction(selected.sessionId, "open_session_url")}
                   >
                     <SquareArrowOutUpRight size={13} />
-                    <span>在 {localTarget.sessionUrlLabel || "客户端"} 打开此会话</span>
+                    <span>
+                      {lang === "en"
+                        ? `${copy.inspectorOpenSessionIn} ${localTarget.sessionUrlLabel || copy.inspectorClientFallback}`
+                        : `在 ${localTarget.sessionUrlLabel || copy.inspectorClientFallback} ${copy.inspectorOpenSessionIn}`}
+                    </span>
                   </button>
                 )}
                 {canResume && (
@@ -609,7 +849,7 @@ export function SessionInspector({
                     onClick={() => handleLocalAction(selected.sessionId, "resume_terminal")}
                   >
                     <Terminal size={13} />
-                    <span>{canSessionUrl ? "终端继续" : "终端继续此会话"}</span>
+                    <span>{canSessionUrl ? copy.inspectorResumeShort : copy.inspectorResumeFull}</span>
                   </button>
                 )}
                 {!hasExactSessionJump && canFocus && (
@@ -620,7 +860,10 @@ export function SessionInspector({
                     onClick={() => handleLocalAction(selected.sessionId, "focus_app")}
                   >
                     <SquareArrowOutUpRight size={13} />
-                    <span>唤起 {localTarget.appLabel || "应用"}</span>
+                    <span>
+                      {copy.inspectorFocusPrefix}
+                      {localTarget.appLabel || copy.inspectorAppFallback}
+                    </span>
                   </button>
                 )}
                 {canFolder && (
@@ -631,7 +874,7 @@ export function SessionInspector({
                     onClick={() => handleLocalAction(selected.sessionId, "open_folder")}
                   >
                     <FolderOpen size={13} />
-                    <span>Finder 打开</span>
+                    <span>{copy.inspectorOpenFinder}</span>
                   </button>
                 )}
                 {canFolder && localTarget.editorLabel && (
@@ -642,10 +885,13 @@ export function SessionInspector({
                     onClick={() => handleLocalAction(selected.sessionId, "open_editor")}
                   >
                     <SquareArrowOutUpRight size={13} />
-                    <span>{localTarget.editorLabel} 打开</span>
+                    <span>
+                      {localTarget.editorLabel}
+                      {copy.inspectorOpenSuffix}
+                    </span>
                   </button>
                 )}
-                {canResume && (
+                {hasResumeCmd && (
                   <button
                     type="button"
                     className="ghost-btn"
@@ -653,33 +899,35 @@ export function SessionInspector({
                     onClick={() => handleCopyResume(selected.sessionId)}
                   >
                     <Copy size={13} />
-                    <span>复制恢复命令</span>
+                    <span>{copy.inspectorCopyResume}</span>
                   </button>
                 )}
               </div>
               {!hasExactSessionJump && canFocus && (
                 <p className="panel-sub" style={{ fontSize: 11, marginTop: 6 }}>
-                  {localTarget.appLabel || "该桌面端"}未开放单会话深链协议，点击将唤起应用窗口。
+                  {localTarget.appLabel || copy.inspectorAppFallback}
+                  {copy.inspectorNoDeeplinkSuffix}
                 </p>
               )}
             </>
           ) : (
             <p className="panel-sub" style={{ fontSize: 12 }}>
               {selected.isDemo
-                ? "当前为演示会话；在「接入本机」运行 bridge 后，可直接新建托管任务或接管外部会话。"
+                ? copy.inspectorDemoBridgeHint
                 : localBridge.localOnline && !localBridge.authenticated
-                  ? COPY.bridgePairNeeded
+                  ? copy.bridgePairNeeded
                   : isCloudBridgeFresh
-                    ? "云端仍在接收同步，但当前浏览器未连上本机 127.0.0.1:47891。"
-                    : "当前电脑没有运行 bridge；在「接入本机」复制最新命令运行即可开启双模控制。"}
+                    ? copy.inspectorCloudOnlyBridgeHint
+                    : copy.inspectorOfflineBridgeHint}
             </p>
           )}
-          {jumpFeedback && <div className="feedback-banner" style={{ fontSize: 12 }}>{jumpFeedback}</div>}
+
+        {jumpFeedback && <div className="feedback-banner" style={{ fontSize: 12 }}>{jumpFeedback}</div>}
         </div>
 
         <div className="detail-section">
           <div className="section-mini-head">
-            <span>任务进度轨迹</span>
+            <span>{copy.inspectorTraceHeading}</span>
             <span className="tabular">{theme.copyMap[selected.state]}</span>
           </div>
           {steps.length === 0 ? (
@@ -711,12 +959,15 @@ export function SessionInspector({
             >
               <Coffee size={14} />
               <span>
-                {theme.character.breakItemLabel}（余 {progression.coffeeBeansAvailable} 豆）
+                {theme.character.breakItemLabel}
+                {copy.inspectorBeansLeftPrefix}
+                {progression.coffeeBeansAvailable}
+                {copy.inspectorBeansLeftSuffix}
               </span>
             </button>
             <button type="button" className="ghost-btn" onClick={() => onPoke(selected)}>
               <Hand size={14} />
-              <span>{COPY.inspectorPoke}</span>
+              <span>{copy.inspectorPoke}</span>
             </button>
             <button
               type="button"
@@ -726,45 +977,11 @@ export function SessionInspector({
               aria-busy={busy}
             >
               <Search size={14} />
-              <span>{COPY.inspectorRescue}</span>
+              <span>{copy.inspectorRescue}</span>
             </button>
           </div>
 
-          {selected.rescueNote && (
-            <div className="rescue-box">
-              <div className="session-row-top">
-                <strong style={{ fontSize: 12 }}>
-                  {selected.rescueNote.mode === "zhida_api"
-                    ? COPY.rescueModeZhida
-                    : selected.rescueNote.mode === "zhihu_search"
-                      ? COPY.rescueModeSearch
-                      : selected.rescueNote.mode === "hot_grounded"
-                        ? COPY.rescueModeHot
-                        : COPY.rescueModeUnconfigured}
-                </strong>
-                <span className="panel-sub" style={{ fontSize: 11 }}>
-                  {selected.rescueNote.query.slice(0, 18)}
-                </span>
-              </div>
-              <SimpleMarkdown text={selected.rescueNote.answer} />
-              {selected.rescueNote.references.length > 0 && (
-                <div className="ref-links">
-                  {selected.rescueNote.references.slice(0, 3).map((ref, idx) => (
-                    <a
-                      key={`${ref.url}-${idx}`}
-                      href={ref.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="ref-link"
-                    >
-                      {ref.title}{" "}
-                      <ExternalLink size={11} style={{ verticalAlign: "-1px" }} />
-                    </a>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          {selected.rescueNote && <RescueNoteBox note={selected.rescueNote} />}
         </div>
       </>
     );
@@ -778,22 +995,26 @@ export function SessionInspector({
     <>
       <div className="inspector-head-row">
         <div>
-          <h2 className="panel-heading">在岗看山</h2>
+          <h2 className="panel-heading">{copy.inspectorHeading}</h2>
           <p className="panel-sub">
-            共 {sessions.length} 个工位，点击展开对话或进度轨迹。
+            {copy.inspectorCountPrefix}
+            {sessions.length}
+            {copy.inspectorCountSuffix}
           </p>
         </div>
         {canStartNew && (
           <button
             type="button"
             className="primary-btn compact-btn"
+            disabled={localBridge.startBusy}
+            aria-busy={localBridge.startBusy}
             onClick={() => {
               localBridge.refreshWorkspaces();
               setNewTaskOpen(true);
             }}
           >
             <Plus size={14} />
-            <span>{COPY.managedNewTask}</span>
+            <span>{copy.managedNewTask}</span>
           </button>
         )}
       </div>
@@ -803,17 +1024,19 @@ export function SessionInspector({
           className="pair-box"
           onSubmit={(e) => {
             e.preventDefault();
+            setPairError(null);
             if (pairDraft.trim()) {
-              localBridge.saveToken(pairDraft);
-              setPairDraft("");
+              const ok = localBridge.saveToken(pairDraft);
+              if (ok) setPairDraft("");
+              else setPairError(copy.bridgePairInvalid);
             }
           }}
         >
           <div className="pair-box-title">
             <KeyRound size={13} />
-            <span>{COPY.bridgePairTitle}</span>
+            <span>{copy.bridgePairTitle}</span>
           </div>
-          <p className="panel-sub" style={{ fontSize: 11.5 }}>{COPY.bridgePairNeeded}</p>
+          <p className="panel-sub" style={{ fontSize: 11.5 }}>{copy.bridgePairNeeded}</p>
           <div className="action-row">
             <input
               type="password"
@@ -821,12 +1044,13 @@ export function SessionInspector({
               style={{ flex: 1 }}
               value={pairDraft}
               onChange={(e) => setPairDraft(e.target.value)}
-              placeholder={COPY.bridgePairPlaceholder}
+              placeholder={copy.bridgePairPlaceholder}
             />
             <button type="submit" className="primary-btn compact-btn" disabled={!pairDraft.trim()}>
-              {COPY.bridgePairSave}
+              {copy.bridgePairSave}
             </button>
           </div>
+          {pairError && <div className="feedback-banner error-tone">{pairError}</div>}
         </form>
       )}
 
@@ -848,15 +1072,15 @@ export function SessionInspector({
         </div>
       )}
 
-      <div className="session-list" role="listbox" aria-label="在岗看山列表">
+      <div className="session-list" role="listbox" aria-label={copy.inspectorListAria}>
         {sessions.map((s) => {
-          const meta = SOURCE_META[s.source];
-          const actionText = theme.copyMap[s.state];
+          const meta = localizeSourceMeta(s.source, lang);
+          const actionText = ownGet(theme.copyMap, s.state) ?? theme.copyMap.idle;
           const isSelected = selected?.sessionId === s.sessionId;
-          const isManaged =
-            s.controlMode === "managed" || Boolean(localBridge.managedSessions[s.sessionId]);
+          const localManagedSnap = ownGet(localBridge.managedSessions, s.sessionId);
+          const isManaged = s.controlMode === "managed" || Boolean(localManagedSnap);
           const pendingCount =
-            localBridge.managedSessions[s.sessionId]?.pendingApprovals.length ??
+            localManagedSnap?.pendingApprovals.length ??
             s.pendingApprovalCount ??
             0;
           const latestStep = s.recentSteps?.[s.recentSteps.length - 1];
@@ -875,11 +1099,11 @@ export function SessionInspector({
                   {pendingCount > 0 && (
                     <span className="approval-mini-pill">
                       <ShieldAlert size={10} />
-                      <span>待确认</span>
+                      <span>{copy.inspectorPendingPill}</span>
                     </span>
                   )}
                   <span className={`mode-tag ${isManaged ? "managed" : "observer"}`}>
-                    {isManaged ? COPY.managedTag : COPY.observerTag}
+                    {isManaged ? copy.managedTag : copy.observerTag}
                   </span>
                   <span className="source-chip" style={{ background: meta.badgeColor }}>
                     {meta.shortLabel}
@@ -887,7 +1111,9 @@ export function SessionInspector({
                 </span>
               </div>
               <div className="session-step-preview">
-                {latestStep ? `${latestStep.label}：${latestStep.detail}` : s.summary}
+                {latestStep
+                  ? `${latestStep.label}${lang === "en" ? ": " : "："}${latestStep.detail}`
+                  : s.summary}
               </div>
               <div className="session-meta-line">
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
@@ -908,10 +1134,10 @@ export function SessionInspector({
       </div>
 
       {!selected ? (
-        <p className="panel-sub">{COPY.inspectorEmpty}</p>
+        <p className="panel-sub">{copy.inspectorEmpty}</p>
       ) : (
         <p className="panel-sub" style={{ fontSize: 11 }}>
-          {selected.isDemo ? COPY.inspectorDemoNote : COPY.inspectorPrivacyNote}
+          {selected.isDemo ? copy.inspectorDemoNote : copy.inspectorPrivacyNote}
         </p>
       )}
     </>

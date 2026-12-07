@@ -1,7 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, KeyRound, ShieldCheck, Terminal } from "lucide-react";
-import { COPY } from "../copy.ts";
-import type { LocalBridgeState } from "../hooks/useLocalBridge.ts";
+import {
+  DEFAULT_BRIDGE_PORT,
+  isValidBridgeToken,
+  type LocalBridgeState,
+} from "../hooks/useLocalBridge.ts";
+import { useI18n } from "../i18n.tsx";
 
 interface BridgePanelProps {
   roomId: string;
@@ -13,6 +17,18 @@ interface BridgePanelProps {
   onSaveSecret: (secret: string) => void;
 }
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function buildSafeBridgeCommand(origin: string, roomId: string, token: string, port: number): string {
+  const safeToken = isValidBridgeToken(token) ? token.trim() : "";
+  const tokenPart = safeToken ? ` --token ${shellSingleQuote(safeToken)}` : "";
+  const portPart = port !== DEFAULT_BRIDGE_PORT ? ` --action-port ${port}` : "";
+  // Store checkout under ~/.kanshan-desk/repo so ~/.kanshan-desk/bridge-token never blocks git clone
+  return `{ [ -d ~/.kanshan-desk/repo/.git ] && git -C ~/.kanshan-desk/repo pull --ff-only -q 2>/dev/null || [ -f ~/.kanshan-desk/repo/packages/bridge/src/cli.ts ] || (mkdir -p ~/.kanshan-desk && git clone --depth 1 https://github.com/Sttrevens/kanshan-desk.git ~/.kanshan-desk/repo); } && node --experimental-strip-types ~/.kanshan-desk/repo/packages/bridge/src/cli.ts --server ${shellSingleQuote(origin)} --room ${shellSingleQuote(roomId)}${portPart}${tokenPart}`;
+}
+
 export function BridgePanel({
   roomId,
   bridgeConnectedAt,
@@ -22,18 +38,37 @@ export function BridgePanel({
   onChangeRoom,
   onSaveSecret,
 }: BridgePanelProps) {
+  const { lang, copy } = useI18n();
   const [roomDraft, setRoomDraft] = useState(roomId);
   const [secretDraft, setSecretDraft] = useState(clientSecret);
   const [tokenDraft, setTokenDraft] = useState(localBridge.bridgeToken);
+  const [tokenError, setTokenError] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
 
+  const didAutoGenRef = useRef(false);
+
+  useEffect(() => {
+    if (!didAutoGenRef.current && !localBridge.bridgeToken) {
+      didAutoGenRef.current = true;
+      localBridge.ensureLocalToken();
+    }
+  }, [localBridge.bridgeToken, localBridge.ensureLocalToken]);
+
+  useEffect(() => {
+    setTokenDraft(localBridge.bridgeToken);
+  }, [localBridge.bridgeToken]);
+
   const origin = typeof window !== "undefined" ? window.location.origin : "https://agentpet.4dgames.space";
-  const bridgeCmd = `{ [ -d ~/.kanshan-desk ] && git -C ~/.kanshan-desk pull --ff-only -q 2>/dev/null || [ -d ~/.kanshan-desk ] || git clone --depth 1 https://github.com/Sttrevens/kanshan-desk.git ~/.kanshan-desk; } && node --experimental-strip-types ~/.kanshan-desk/packages/bridge/src/cli.ts --server ${origin} --room ${roomId}`;
-  const pushExample = `curl -sS -X POST ${origin}/api/rooms/${roomId}/events -H "Content-Type: application/json" -d '{"event":{"source":"mcp-custom","sessionId":"my-agent","sessionTitle":"自定义 Agent","status":"working","summary":"运行中","tokensDelta":1200}}'`;
+  const bridgeCmd = buildSafeBridgeCommand(origin, roomId, localBridge.bridgeToken, localBridge.bridgePort);
+  const pushTitle = lang === "en" ? "Custom Agent" : "自定义 Agent";
+  const pushSummary = lang === "en" ? "Running" : "运行中";
+  const pushExample = `curl -sS -X POST ${shellSingleQuote(`${origin}/api/rooms/${encodeURIComponent(roomId)}/events`)} -H "Content-Type: application/json" -d '{"event":{"source":"mcp-custom","sessionId":"my-agent","sessionTitle":"${pushTitle}","status":"working","summary":"${pushSummary}","tokensDelta":1200}}'`;
 
   const copyCommand = async () => {
+    const activeToken = localBridge.bridgeToken || localBridge.ensureLocalToken();
+    const cmdToCopy = buildSafeBridgeCommand(origin, roomId, activeToken, localBridge.bridgePort);
     try {
-      await navigator.clipboard.writeText(bridgeCmd);
+      await navigator.clipboard.writeText(cmdToCopy);
       setCopiedCmd(true);
       window.setTimeout(() => setCopiedCmd(false), 1800);
     } catch {
@@ -41,24 +76,36 @@ export function BridgePanel({
     }
   };
 
+  const handleSaveToken = () => {
+    setTokenError(null);
+    if (!tokenDraft.trim()) {
+      localBridge.clearToken();
+      return;
+    }
+    const ok = localBridge.saveToken(tokenDraft);
+    if (!ok) {
+      setTokenError(copy.bridgePairInvalid);
+    }
+  };
+
   return (
     <>
       <div>
-        <h2 className="panel-heading">{COPY.bridgeTitle}</h2>
-        <p className="panel-sub">{COPY.bridgeSubtitle}</p>
+        <h2 className="panel-heading">{copy.bridgeTitle}</h2>
+        <p className="panel-sub">{copy.bridgeSubtitle}</p>
       </div>
 
       <div className="detail-section" style={{ borderTop: 0, paddingTop: 0 }}>
         <strong style={{ fontSize: 13 }}>
           <ShieldCheck size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-          {COPY.bridgePairTitle}
+          {copy.bridgePairTitle}
         </strong>
         <p className="panel-sub" style={{ fontSize: 12 }}>
           {localBridge.localOnline && localBridge.authenticated
-            ? COPY.bridgePairConnected
+            ? `${copy.bridgePairConnected}${copy.bridgePairPortPrefix}${localBridge.bridgePort}${copy.bridgePairPortSuffix}`
             : localBridge.localOnline
-              ? COPY.bridgePairNeeded
-              : "启动下方本机命令后，终端会打印配对口令和直连链接。口令仅保存在当前浏览器本地。"}
+              ? copy.bridgePairNeeded
+              : copy.bridgePairAutoNote}
         </p>
         <div className="action-row">
           <input
@@ -67,14 +114,14 @@ export function BridgePanel({
             style={{ flex: 1 }}
             value={tokenDraft}
             onChange={(e) => setTokenDraft(e.target.value)}
-            placeholder={COPY.bridgePairPlaceholder}
+            placeholder={copy.bridgePairPlaceholder}
           />
           <button
             type="button"
             className="primary-btn"
-            onClick={() => localBridge.saveToken(tokenDraft)}
+            onClick={handleSaveToken}
           >
-            {COPY.bridgePairSave}
+            {copy.bridgePairSave}
           </button>
           {localBridge.bridgeToken && (
             <button
@@ -82,22 +129,24 @@ export function BridgePanel({
               className="ghost-btn"
               onClick={() => {
                 setTokenDraft("");
+                setTokenError(null);
                 localBridge.clearToken();
               }}
             >
-              {COPY.bridgePairClear}
+              {copy.bridgePairClear}
             </button>
           )}
         </div>
+        {tokenError && <div className="feedback-banner error-tone">{tokenError}</div>}
         {localBridge.providers.length > 0 && (
           <div className="chip-grid" style={{ marginTop: 8 }}>
             {localBridge.providers.map((p) => (
               <span
                 key={p.id}
                 className={`unlock-pill ${p.available ? "earned" : ""}`}
-                title={p.reasonUnavailable || `${p.label} 已就绪`}
+                title={p.reasonUnavailable || `${p.label} ${copy.bridgeProviderReadyTitle}`}
               >
-                {p.shortLabel} {p.available ? "可托管" : "未安装"}
+                {p.shortLabel} {p.available ? copy.bridgeProviderReady : copy.bridgeProviderMissing}
               </span>
             ))}
           </div>
@@ -106,7 +155,7 @@ export function BridgePanel({
 
       <div className="detail-section">
         <label style={{ fontSize: 12, fontWeight: 600 }} htmlFor="room-id-input">
-          {COPY.bridgeRoomLabel}
+          {copy.bridgeRoomLabel}
         </label>
         <div className="action-row">
           <input
@@ -121,13 +170,13 @@ export function BridgePanel({
             className="primary-btn"
             onClick={() => onChangeRoom(roomDraft)}
           >
-            切换房间
+            {copy.bridgeSwitchRoom}
           </button>
         </div>
         <p className="panel-sub" style={{ fontSize: 12 }}>
           {bridgeConnectedAt
-            ? `本机采集器最近同步于 ${new Date(bridgeConnectedAt).toLocaleTimeString()}。`
-            : "当前尚未收到本机采集器心跳，正显示内置演示会话。"}
+            ? `${copy.bridgeSyncAtPrefix}${new Date(bridgeConnectedAt).toLocaleTimeString()}${copy.bridgeSyncAtSuffix}`
+            : copy.bridgeSyncWaiting}
         </p>
       </div>
 
@@ -135,23 +184,25 @@ export function BridgePanel({
         <div className="session-row-top">
           <strong style={{ fontSize: 13 }}>
             <Terminal size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-            本机启动命令
+            {copy.bridgeCommandHeading}
           </strong>
         </div>
         <pre className="code-block">{bridgeCmd}</pre>
         <p className="panel-sub" style={{ fontSize: 12 }}>
-          任意终端目录直接粘贴运行（Node ≥ 24，零 npm 依赖）。支持托管 Codex、Pi、Claude Code、Antigravity CLI，同时默认旁观知乎看山工作台、Antigravity、Cursor 等外部进程。{COPY.bridgeCommandNote}
+          {copy.bridgeCommandGuide} <code>--open</code>{lang === "en" ? ". " : "。"}{copy.bridgeCommandNote}
         </p>
         <button type="button" className="ghost-btn" onClick={copyCommand}>
           {copiedCmd ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copiedCmd ? "已复制命令" : "复制启动命令"}</span>
+          <span>{copiedCmd ? copy.bridgeCopiedCmd : copy.bridgeCopyCmd}</span>
         </button>
       </div>
 
       <div className="detail-section">
-        <strong style={{ fontSize: 13 }}>其他 Agent 主动上报（MCP / HTTP）</strong>
+        <strong style={{ fontSize: 13 }}>{copy.bridgeCustomReportHeading}</strong>
         <p className="panel-sub" style={{ fontSize: 12 }}>
-          不限工具种类：任何 Agent 都能通过 MCP 工具 <code>report_agent_event</code> 或下方单条 HTTP 接口实时上报状态。
+          {copy.bridgeCustomReportLead}
+          <code>report_agent_event</code>
+          {copy.bridgeCustomReportTail}
         </p>
         <pre className="code-block">{pushExample}</pre>
       </div>
@@ -159,19 +210,17 @@ export function BridgePanel({
       <div className="detail-section">
         <strong style={{ fontSize: 13 }}>
           <KeyRound size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-          {COPY.bridgeSecretTitle}
+          {copy.bridgeSecretTitle}
         </strong>
         <p className="panel-sub" style={{ fontSize: 12 }}>
-          {hasServerSecret
-            ? "服务端已接入知乎开放平台凭证，热榜、搜索与直答均已可用。如需换用个人额度，可在此临时覆盖。"
-            : "填入知乎开放平台个人中心（developer.zhihu.com/profile）生成的 Access Secret，即可开启全量知乎搜索与直答。"}
+          {hasServerSecret ? copy.bridgeSecretServerReady : copy.bridgeSecretNeedKey}
         </p>
         <input
           type="password"
           className="text-input"
           value={secretDraft}
           onChange={(e) => setSecretDraft(e.target.value)}
-          placeholder={COPY.bridgeSecretPlaceholder}
+          placeholder={copy.bridgeSecretPlaceholder}
         />
         <div className="action-row">
           <button
@@ -179,7 +228,7 @@ export function BridgePanel({
             className="primary-btn"
             onClick={() => onSaveSecret(secretDraft)}
           >
-            {COPY.bridgeSecretSave}
+            {copy.bridgeSecretSave}
           </button>
           {clientSecret && (
             <button
@@ -190,11 +239,11 @@ export function BridgePanel({
                 onSaveSecret("");
               }}
             >
-              {COPY.bridgeSecretClear}
+              {copy.bridgeSecretClear}
             </button>
           )}
         </div>
-        {clientSecret && <div className="feedback-banner">{COPY.bridgeSecretSaved}</div>}
+        {clientSecret && <div className="feedback-banner">{copy.bridgeSecretSaved}</div>}
       </div>
     </>
   );

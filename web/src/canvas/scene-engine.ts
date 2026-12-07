@@ -1,9 +1,10 @@
 import {
-  SOURCE_META,
   type DeskUnlock,
   type KanshanSession,
   type ThemePack,
 } from "../../../packages/shared/src/index.ts";
+import type { Lang } from "../copy.ts";
+import { localizeSourceMeta } from "../i18n.tsx";
 import { drawKanshanFigurine } from "./kanshan-renderer.ts";
 import { drawProceduralRoom } from "./procedural-rooms.ts";
 
@@ -96,10 +97,11 @@ export class DioramaSceneEngine {
     selectedSessionId: string | null;
     theme: ThemePack;
     unlocks: DeskUnlock["id"][];
+    lang?: Lang;
     dt: number;
     nowMs: number;
   }): void {
-    const { ctx, width, height, sessions, selectedSessionId, theme, unlocks, dt, nowMs } = params;
+    const { ctx, width, height, sessions, selectedSessionId, theme, unlocks, lang = "zh", dt, nowMs } = params;
     const timeSec = nowMs / 1000;
 
     // 1. Draw scene backdrop only when no native raster backdrop image is active
@@ -202,7 +204,7 @@ export class DioramaSceneEngine {
       const actor = this.actors.get(session.sessionId);
       if (!actor) continue;
       const walking = Math.hypot(actor.targetX - actor.x, actor.targetY - actor.y) > 0.008;
-      const meta = SOURCE_META[session.source];
+      const meta = localizeSourceMeta(session.source, lang);
       const coffeeBoosted = Boolean(session.coffeeBoostUntil && session.coffeeBoostUntil > nowMs);
 
       drawKanshanFigurine(ctx, {
@@ -250,7 +252,8 @@ function drawSpeechBubble(
 ): void {
   ctx.save();
   ctx.font = '400 12px "PingFang SC", -apple-system, sans-serif';
-  const trimmed = text.length > 26 ? `${text.slice(0, 25)}…` : text;
+  const maxChars = /[\u4e00-\u9fff]/.test(text) ? 26 : 38;
+  const trimmed = text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
   const textW = ctx.measureText(trimmed).width;
   const boxW = textW + 20;
   const boxH = 28;

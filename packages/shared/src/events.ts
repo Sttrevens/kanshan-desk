@@ -11,7 +11,7 @@ export type ManagedProviderId = "codex" | "claude-code" | "pi-durable" | "antigr
 
 export type SessionControlMode = "managed" | "adoptable" | "observer";
 
-export type ManagedPermissionMode = "ask" | "workspace-write" | "read-only";
+export type ManagedPermissionMode = "ask" | "workspace-write" | "host-write" | "read-only";
 
 export type SessionLifecycleState =
   | "idle"
@@ -93,6 +93,8 @@ export interface SessionLocalHints {
 
 export interface KanshanSession {
   sessionId: string;
+  /** Optional transient SHA-256 hex digest of a legacy pre-upgrade sessionId for Worker carry-forward matching (never persisted or exposed). */
+  legacySessionIdHash?: string;
   source: AgentSource;
   sessionTitle: string;
   projectName: string;

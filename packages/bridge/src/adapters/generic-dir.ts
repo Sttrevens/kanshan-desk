@@ -1,13 +1,16 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  clampRawText,
   isOpaqueId,
   redactText,
   sanitizeProjectName,
   type KanshanSession,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { sanitizePublicProjectName } from "../runtime/manager.ts";
 import {
   filterLiveSessions,
   type ProcessMatchSpec,
@@ -59,7 +62,8 @@ export function loadCustomWatchRules(argv: string[], homeDir = os.homedir()): Di
       const raw = argv[i + 1];
       const eq = raw.indexOf("=");
       if (eq > 0) {
-        const name = redactText(raw.slice(0, eq).trim(), 24);
+        // Preserve raw watcher label up to 1024 chars without premature redactText so path checks and outbound token scrubbing see unmutated labels (F1/F2)
+        const name = clampRawText(raw.slice(0, eq).trim(), 1024);
         const rawDir = raw.slice(eq + 1).trim().replace(/^~(?=\/|$)/, homeDir);
         if (name && rawDir) rules.push({ name, dir: path.resolve(rawDir) });
       }
@@ -80,7 +84,7 @@ export function loadCustomWatchRules(argv: string[], homeDir = os.homedir()): Di
       for (const w of parsed.watchers ?? []) {
         if (typeof w.name === "string" && typeof w.dir === "string" && w.name.trim() && w.dir.trim()) {
           rules.push({
-            name: redactText(w.name.trim(), 24),
+            name: clampRawText(w.name.trim(), 1024),
             dir: path.resolve(w.dir.trim().replace(/^~(?=\/|$)/, homeDir)),
             sessionUrlTemplate:
               typeof w.sessionUrlTemplate === "string" && w.sessionUrlTemplate.trim()
@@ -170,13 +174,46 @@ export function collectGenericDirectorySessions(
     const ageMs = nowMs - latest.mtimeMs;
     if (policy.kind === "log_only" && ageMs > activeWindowMs) continue;
 
-    const parentName = sanitizeProjectName(path.dirname(latest.filePath));
+    const parentName = sanitizePublicProjectName(
+      path.dirname(latest.filePath),
+      sanitizeProjectName(path.dirname(latest.filePath), 1024, { deferPatternRedaction: true }),
+      { maxLength: 1024, deferUsernameScrub: true },
+    );
     const baseRaw = path.basename(latest.filePath, path.extname(latest.filePath));
+    // Never interpolate a watcher label that is or embeds a local path (~/..., /..., \\..., //..., C:\..., file:...,
+    // including hyphen-prefixed paths like `watch-/Users/Shared Documents/Client Files/a.log`) into public summary/title templates (F1/F2),
+    // while keeping the original redactText(rule.name, 24) key for stable backward-compatible sessionId hashing (R2-3)
+    const isPathShapedLabel =
+      /^(\\\\|\/\/|\/|~[A-Za-z0-9._-]*[\\/]|[A-Za-z]:\\|file:)/i.test(rule.name) ||
+      /(?:^|[^\p{L}\p{N}._~/\\])(?:\/(?!\/)[^\s/]|~[A-Za-z0-9._-]*[\\/]|\\\\[^\s\\]+\\|(?<!:)\/\/[^\s/]+\/|[A-Za-z]:\\|file:\/)/iu.test(
+        rule.name,
+      );
+    const safeRuleLabel = isPathShapedLabel ? "[本地路径已脱敏]" : rule.name;
     const safeTitle = isOpaqueId(baseRaw)
-      ? `${rule.name} 会话`
-      : redactText(`${rule.name} ${baseRaw}`, 32);
+      ? `${safeRuleLabel} 会话`
+      : clampRawText(`${safeRuleLabel} ${baseRaw}`, 1024);
     const state: KanshanSession["state"] = ageMs < 90_000 ? "working" : ageMs < 10 * 60_000 ? "thinking" : "idle";
-    const sessionId = `custom-${rule.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${baseRaw.slice(0, 12)}`;
+    // Preserve backward-compatible 24-char rule key for sessionId hashing so existing watchers with labels > 24 chars keep
+    // stable IDs and ID-linked rescue notes / coffee boosts across upgrades (R2-3)
+    const stableRuleKey = redactText(rule.name, 24);
+    const idHash = crypto
+      .createHash("sha256")
+      .update(`${stableRuleKey}\0${latest.filePath}`)
+      .digest("hex")
+      .slice(0, 16);
+    const sessionId = `custom-${idHash}`;
+    // Compute a one-way SHA-256 digest of the pre-upgrade legacy sessionId (stored by pinned base de0983e,
+    // which truncated CLI/config watcher labels via redactText(name, 24) before formatting custom-<slug>-<baseRaw>)
+    // so the Worker can carry rescue notes & coffee boosts forward on upgrade without receiving raw legacy IDs (F5)
+    const legacyStoredId = redactText(
+      `custom-${stableRuleKey.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${baseRaw.slice(0, 12)}`,
+      64,
+    );
+    const legacySessionIdHash = crypto
+      .createHash("sha256")
+      .update(legacyStoredId)
+      .digest("hex")
+      .slice(0, 24);
     const targetDir = path.dirname(latest.filePath);
     const sessionUrl = rule.sessionUrlTemplate
       ? rule.sessionUrlTemplate
@@ -190,18 +227,19 @@ export function collectGenericDirectorySessions(
       source: "mcp-custom",
       cwd: targetDir,
       sessionUrl,
-      sessionUrlLabel: rule.name,
+      sessionUrlLabel: safeRuleLabel,
       appName: rule.name === "Cursor" ? "Cursor" : undefined,
-      appLabel: rule.name,
+      appLabel: safeRuleLabel,
     });
 
     const candidate: KanshanSession = {
       sessionId,
+      legacySessionIdHash,
       source: "mcp-custom",
       sessionTitle: safeTitle,
       projectName: parentName,
       state,
-      summary: ageMs < 90_000 ? `${rule.name} 正在写入活动日志` : `${rule.name} 最近有活动记录`,
+      summary: ageMs < 90_000 ? `${safeRuleLabel} 正在写入活动日志` : `${safeRuleLabel} 最近有活动记录`,
       tokensUsed: Math.max(800, Math.round(latest.size / 18)),
       completedTasks: ageMs >= 90_000 ? 1 : 0,
       rescuedErrors: 0,
@@ -213,8 +251,8 @@ export function collectGenericDirectorySessions(
           id: "gen-1",
           timestamp: latest.mtimeMs,
           kind: "info",
-          label: rule.name,
-          detail: `最近更新了 ${redactText(path.basename(latest.filePath), 60)}`,
+          label: safeRuleLabel,
+          detail: `最近更新了 ${clampRawText(path.basename(latest.filePath), 1024)}`,
         },
       ],
       localHints,

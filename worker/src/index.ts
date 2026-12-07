@@ -281,7 +281,7 @@ export default {
     if (url.pathname === "/api/zhihu/hot" && request.method === "GET") {
       const limit = Number(url.searchParams.get("limit") || 18);
       const force = url.searchParams.get("refresh") === "1";
-      const data = await fetchZhihuHotList(env, overrideSecret, limit, force);
+      const data = await fetchZhihuHotList(env, overrideSecret, limit, force, request.signal);
       return jsonResponse(data);
     }
 

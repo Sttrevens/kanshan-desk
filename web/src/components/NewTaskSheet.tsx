@@ -1,16 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen, Play, X } from "lucide-react";
 import type {
   ManagedPermissionMode,
   ManagedProviderId,
 } from "../../../packages/shared/src/index.ts";
-import type {
-  LocalProviderInfo,
-  ManagedSessionSnapshot,
-  WorkspaceOption,
+import {
+  reconcileNewTaskSelection,
+  selectProviderInForm,
+  type LocalProviderInfo,
+  type ManagedSessionSnapshot,
+  type WorkspaceOption,
 } from "../hooks/useLocalBridge.ts";
+import { useI18n } from "../i18n.tsx";
 
 interface NewTaskSheetProps {
+  authenticated: boolean;
+  startPending?: boolean;
   providers: LocalProviderInfo[];
   workspaces: WorkspaceOption[];
   onClose: () => void;
@@ -23,30 +28,55 @@ interface NewTaskSheetProps {
   onCreated: (session: ManagedSessionSnapshot) => void;
 }
 
-const PERMISSION_MODES: Array<{
-  id: ManagedPermissionMode;
-  label: string;
-  hint: string;
-}> = [
-  { id: "ask", label: "逐项确认", hint: "执行命令或写入改动前在网页弹出审批卡片" },
-  { id: "workspace-write", label: "目录内读写", hint: "允许在选定目录内自动读写代码" },
-  { id: "read-only", label: "只读分析", hint: "只读代码与日志，不修改文件" },
-];
-
 export function NewTaskSheet({
+  authenticated,
+  startPending = false,
   providers,
   workspaces,
   onClose,
   onStart,
   onCreated,
 }: NewTaskSheetProps) {
-  const firstAvailable = providers.find((p) => p.available)?.id ?? "codex";
-  const [provider, setProvider] = useState<ManagedProviderId>(firstAvailable);
+  const { copy } = useI18n();
+  const permissionMeta: Record<ManagedPermissionMode, { label: string; hint: string }> = {
+    ask: { label: copy.permAskLabel, hint: copy.permAskHint },
+    "workspace-write": { label: copy.permWriteLabel, hint: copy.permWriteHint },
+    "host-write": { label: copy.permHostWriteLabel, hint: copy.permHostWriteHint },
+    "read-only": { label: copy.permReadLabel, hint: copy.permReadHint },
+  };
+  const firstAvailable = providers.find((p) => p.available);
+  const [provider, setProvider] = useState<ManagedProviderId | null>(firstAvailable?.id ?? null);
   const [cwd, setCwd] = useState<string>(workspaces[0]?.path ?? "");
-  const [permissionMode, setPermissionMode] = useState<ManagedPermissionMode>("ask");
+  const [permissionMode, setPermissionMode] = useState<ManagedPermissionMode>(
+    firstAvailable?.supportedPermissionModes?.[0] ?? "read-only",
+  );
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const isBusy = busy || startPending;
+
+  const reconciled = reconcileNewTaskSelection(provider, permissionMode, providers);
+  const selectedProvider = reconciled.selectedProvider;
+  const selectedProviderAvailable = reconciled.selectedAvailable;
+  const selectedModeSupported = reconciled.selectedModeSupported;
+  const supportedModes = reconciled.supportedModes;
+
+  // Only auto-pick an available provider once when nothing is selected yet; never silently swap or widen permissions on refresh (F5)
+  useEffect(() => {
+    if (reconciled.provider !== provider) {
+      setProvider(reconciled.provider);
+      if (reconciled.permissionMode !== permissionMode) {
+        setPermissionMode(reconciled.permissionMode);
+      }
+    }
+  }, [reconciled.provider, reconciled.permissionMode, provider, permissionMode]);
 
   useEffect(() => {
     if (!cwd && workspaces[0]?.path) {
@@ -54,12 +84,12 @@ export function NewTaskSheet({
     }
   }, [workspaces, cwd]);
 
-  const activeMode = PERMISSION_MODES.find((m) => m.id === permissionMode) ?? PERMISSION_MODES[0];
+  const activeMeta = permissionMeta[permissionMode] ?? permissionMeta["read-only"];
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPrompt = prompt.trim();
-    if (!cleanPrompt || busy) return;
+    if (!authenticated || !cleanPrompt || !provider || !selectedProviderAvailable || !selectedModeSupported || isBusy) return;
     setBusy(true);
     setError(null);
     const res = await onStart({
@@ -68,25 +98,34 @@ export function NewTaskSheet({
       prompt: cleanPrompt,
       permissionMode,
     });
+    if (!mountedRef.current) return;
     setBusy(false);
-    if (res.ok && res.session) {
+    // If the bridge retained a live running session (including after an ambiguous initial-turn timeout),
+    // transition into its live drawer instead of keeping the prompt armed for duplicate retries (F4)
+    if (res.session) {
       onCreated(res.session);
     } else {
-      setError(res.message || "启动任务失败。");
+      setError(res.message || copy.newTaskFailFallback);
     }
   };
 
   return (
     <form className="new-task-sheet" onSubmit={handleSubmit}>
       <div className="drill-head">
-        <strong style={{ fontSize: 14 }}>新建本机托管任务</strong>
-        <button type="button" className="icon-mini-btn" onClick={onClose} aria-label="关闭新建任务">
+        <strong style={{ fontSize: 14 }}>{copy.newTaskHeading}</strong>
+        <button
+          type="button"
+          className="icon-mini-btn"
+          disabled={isBusy}
+          onClick={onClose}
+          aria-label={copy.newTaskCloseAria}
+        >
           <X size={14} />
         </button>
       </div>
 
       <div className="field-block">
-        <span className="field-label">选择 Agent</span>
+        <span className="field-label">{copy.newTaskSelectAgent}</span>
         <div className="chip-grid">
           {providers.map((p) => (
             <button
@@ -95,10 +134,14 @@ export function NewTaskSheet({
               disabled={!p.available}
               title={p.reasonUnavailable || p.label}
               className={`choice-pill ${provider === p.id ? "active" : ""}`}
-              onClick={() => setProvider(p.id)}
+              onClick={() => {
+                const next = selectProviderInForm(provider, permissionMode, p);
+                setProvider(next.provider);
+                setPermissionMode(next.permissionMode);
+              }}
             >
               <span>{p.label}</span>
-              {!p.available && <span className="pill-sub">未安装</span>}
+              {!p.available && <span className="pill-sub">{copy.bridgeProviderMissing}</span>}
             </button>
           ))}
         </div>
@@ -106,14 +149,14 @@ export function NewTaskSheet({
 
       <div className="field-block">
         <label className="field-label" htmlFor="kanshan-new-cwd">
-          工作目录
+          {copy.newTaskWorkspace}
         </label>
         <input
           id="kanshan-new-cwd"
           className="text-input"
           value={cwd}
           onChange={(e) => setCwd(e.target.value)}
-          placeholder="输入本机项目绝对路径"
+          placeholder={copy.newTaskWorkspacePlaceholder}
         />
         {workspaces.length > 0 && (
           <div className="chip-grid" style={{ marginTop: 6 }}>
@@ -134,25 +177,30 @@ export function NewTaskSheet({
       </div>
 
       <div className="field-block">
-        <span className="field-label">执行权限</span>
+        <span className="field-label">{copy.newTaskPermission}</span>
         <div className="chip-grid">
-          {PERMISSION_MODES.map((m) => (
+          {supportedModes.map((modeId) => (
             <button
-              key={m.id}
+              key={modeId}
               type="button"
-              className={`choice-pill ${permissionMode === m.id ? "active" : ""}`}
-              onClick={() => setPermissionMode(m.id)}
+              className={`choice-pill ${permissionMode === modeId ? "active" : ""}`}
+              onClick={() => setPermissionMode(modeId)}
             >
-              {m.label}
+              {permissionMeta[modeId].label}
             </button>
           ))}
         </div>
-        <span className="panel-sub" style={{ fontSize: 11 }}>{activeMode.hint}</span>
+        <span className="panel-sub" style={{ fontSize: 11 }}>
+          {activeMeta.hint}
+          {selectedProvider && !selectedProvider.supportsApprovals
+            ? ` (${selectedProvider.label} ${copy.newTaskNoApprovalNote})`
+            : ""}
+        </span>
       </div>
 
       <div className="field-block">
         <label className="field-label" htmlFor="kanshan-new-prompt">
-          任务指令
+          {copy.newTaskPromptLabel}
         </label>
         <textarea
           id="kanshan-new-prompt"
@@ -160,24 +208,35 @@ export function NewTaskSheet({
           rows={3}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          placeholder="例如：检查当前仓库单测并修复失败用例"
+          placeholder={copy.newTaskPromptPlaceholder}
         />
       </div>
 
+      {!authenticated && (
+        <div className="feedback-banner error-tone">{copy.newTaskBridgeReconnecting}</div>
+      )}
+      {provider !== null && !selectedProviderAvailable && (
+        <div className="feedback-banner error-tone">
+          {selectedProvider?.reasonUnavailable || copy.newTaskSelectedUnavailable}
+        </div>
+      )}
+      {provider !== null && selectedProviderAvailable && !selectedModeSupported && (
+        <div className="feedback-banner error-tone">{copy.newTaskModeUnavailable}</div>
+      )}
       {error && <div className="feedback-banner error-tone">{error}</div>}
 
       <div className="action-row">
         <button
           type="submit"
           className="primary-btn"
-          disabled={!prompt.trim() || busy}
-          aria-busy={busy}
+          disabled={!authenticated || !selectedProviderAvailable || !selectedModeSupported || !prompt.trim() || isBusy}
+          aria-busy={isBusy}
         >
           <Play size={13} />
-          <span>启动任务</span>
+          <span>{copy.newTaskStart}</span>
         </button>
-        <button type="button" className="ghost-btn" onClick={onClose} disabled={busy}>
-          取消
+        <button type="button" className="ghost-btn" onClick={onClose} disabled={isBusy}>
+          {copy.newTaskCancel}
         </button>
       </div>
     </form>

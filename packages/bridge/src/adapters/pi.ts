@@ -2,14 +2,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  redactText,
+  clampRawText,
   sanitizeProjectName,
   type KanshanSession,
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { listDurableJobs } from "../durable-runner.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { sanitizePublicProjectName } from "../runtime/manager.ts";
 import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
+import { extractJsonStringField, readBoundedHeadAndTailLines } from "./file-slice.ts";
 
 const PI_CLI_MATCH = {
   cliBins: ["pi"],
@@ -17,18 +19,32 @@ const PI_CLI_MATCH = {
   excludeArgs: /--mode\s+rpc/i,
 };
 
-async function fetchPiWorkbenchStatus(baseUrl: string): Promise<{ online: boolean; runningIds: Set<string> }> {
+export async function fetchPiWorkbenchStatus(
+  baseUrl: string,
+  timeoutMs = 900,
+): Promise<{ online: boolean; runningIds: Set<string> }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 900);
+    // Keep the AbortController deadline active through full JSON body consumption so a stalled body never holds the collector lock (F7)
     const resp = await fetch(`${baseUrl}/api/agent/running`, { signal: controller.signal });
-    clearTimeout(timer);
     if (!resp.ok) return { online: false, runningIds: new Set() };
     const data = (await resp.json()) as { running?: string[]; sessionIds?: string[] } | string[];
     const list = Array.isArray(data) ? data : data.running ?? data.sessionIds ?? [];
     return { online: true, runningIds: new Set(list.map(String)) };
   } catch {
     return { online: false, runningIds: new Set() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isExistingDirectory(dir: string | undefined): dir is string {
+  if (!dir) return false;
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
   }
 }
 
@@ -41,15 +57,20 @@ export async function collectPiDurableSessions(
 ): Promise<KanshanSession[]> {
   const out: KanshanSession[] = [];
 
-  // 1. Standalone KanShan Pi Durable SQLite jobs (only running/queued or very recent)
+  // 1. Standalone KanShan Pi Durable SQLite jobs (only running/queued or very recent; structural telemetry only)
   for (const job of listDurableJobs().slice(0, 2)) {
     const isActiveJob = job.status === "running" || job.status === "queued";
     if (!isActiveJob && now - job.updatedAt > maxIdleAgeMs) continue;
+    const safeProj = sanitizePublicProjectName(
+      job.cwd || "",
+      sanitizeProjectName(job.cwd || "kanshan-durable", 1024, { deferPatternRedaction: true }),
+      { maxLength: 1024, deferUsernameScrub: true },
+    );
     out.push({
       sessionId: `pi-job:${job.id.slice(0, 16)}`,
       source: "pi-durable",
-      sessionTitle: redactText(job.title || "Pi Durable 后台任务", 36),
-      projectName: sanitizeProjectName(job.cwd || "kanshan-durable"),
+      sessionTitle: `${safeProj} 后台任务`,
+      projectName: safeProj,
       state: isActiveJob
         ? "working"
         : job.status === "failed"
@@ -57,7 +78,7 @@ export async function collectPiDurableSessions(
           : job.status === "completed"
             ? "complete"
             : "idle",
-      summary: redactText(job.summary || `持久化任务状态：${job.status}`, 100),
+      summary: `持久化任务状态：${job.status}`,
       tokensUsed: job.tokensUsed,
       completedTasks: job.status === "completed" ? 1 : 0,
       rescuedErrors: 0,
@@ -103,9 +124,49 @@ export async function collectPiDurableSessions(
 
   const fileSessions: KanshanSession[] = [];
   const fileSessionCwds = new Map<string, string>();
+  const fileSessionExternalIds = new Map<string, string>();
   const alwaysKeepIds = new Set<string>();
+  const explicitResumedTokens =
+    snapshot && piCliRunning ? snapshot.getExplicitResumedSessionTokens(PI_CLI_MATCH) : null;
+  const isExplicitlyResumed = (filePath: string, sidVal: string, uuidVal: string): boolean => {
+    if (!explicitResumedTokens || explicitResumedTokens.size === 0) return false;
+    let realFilePath = filePath;
+    try {
+      realFilePath = fs.realpathSync(filePath);
+    } catch {
+      // keep original path
+    }
+    for (const tok of explicitResumedTokens) {
+      if (
+        filePath === tok ||
+        realFilePath === tok ||
+        sidVal === tok ||
+        uuidVal === tok ||
+        filePath.includes(tok) ||
+        sidVal.includes(tok)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
 
-  for (const c of candidates.slice(0, Math.max(limit * 3, 6))) {
+  // Always include transcripts explicitly targeted by a live `pi --session <id>` process even if older than maxIdleAgeMs or beyond the recent slice (F8)
+  const scanCap = Math.max(limit * 20, 60);
+  const selectedCandidates = candidates.slice(0, scanCap);
+  if (explicitResumedTokens && explicitResumedTokens.size > 0 && candidates.length > scanCap) {
+    const includedFiles = new Set(selectedCandidates.map((c) => c.file));
+    for (const c of candidates.slice(scanCap)) {
+      const sid = path.basename(c.file, ".jsonl");
+      const uuidTail = sid.split("_").pop() || sid;
+      if (!includedFiles.has(c.file) && isExplicitlyResumed(c.file, sid, uuidTail)) {
+        selectedCandidates.push(c);
+        includedFiles.add(c.file);
+      }
+    }
+  }
+
+  for (const c of selectedCandidates) {
     try {
       const sid = path.basename(c.file, ".jsonl");
       const uuidTail = sid.split("_").pop() || sid;
@@ -114,71 +175,88 @@ export async function collectPiDurableSessions(
       }
       const isRunning = runningIds.has(sid);
       const isFresh = now - c.mtime <= maxIdleAgeMs;
-      // Only include a Pi session if Workbench reports it running OR a live `pi` CLI process is running with recent activity
-      if (!isRunning && !(piCliRunning && isFresh)) continue;
-      const lines = fs.readFileSync(c.file, "utf8").split(/\r?\n/).filter(Boolean).slice(-40);
+      const explicitlyResumed = isExplicitlyResumed(c.file, sid, uuidTail);
+      // Include a Pi session if Workbench reports it running, a live `pi --session` explicitly targets it,
+      // OR a live `pi` CLI process is running with recent activity (F8)
+      if (!isRunning && !explicitlyResumed && !(piCliRunning && isFresh)) continue;
+      const { headLines: headerLines, tailLines, rawHeadSlice } = readBoundedHeadAndTailLines(c.file, {
+        maxHeadLines: 8,
+        maxTailLines: 40,
+        headBytes: 64 * 1024,
+        tailBytes: 128 * 1024,
+      });
       let cwd = path.basename(path.dirname(c.file));
       let rawCwd: string | undefined;
       let model = "pi-durable";
       let tokens = 0;
-      let currentTask: string | undefined;
-      let lastSummary: string | undefined;
       const steps: SessionTraceStep[] = [];
 
-      for (let i = 0; i < lines.length; i++) {
+      // Inspect session header lines first so cwd is recovered even when transcripts exceed 40 lines (F5/R2-4)
+      for (const hLine of headerLines) {
         try {
-          const obj = JSON.parse(lines[i]) as Record<string, unknown>;
-          const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) || c.mtime : c.mtime;
-          if (typeof obj.cwd === "string") {
+          const obj = JSON.parse(hLine) as Record<string, unknown>;
+          if (typeof obj.cwd === "string" && obj.cwd.trim()) {
             cwd = obj.cwd;
             rawCwd = obj.cwd;
           }
-          if (typeof obj.modelId === "string") model = redactText(obj.modelId, 32);
+          if (typeof obj.modelId === "string" && obj.modelId.trim()) {
+            model = clampRawText(obj.modelId, 1024);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!rawCwd && rawHeadSlice) {
+        const fallbackCwd = extractJsonStringField(rawHeadSlice, "cwd");
+        if (fallbackCwd) {
+          cwd = fallbackCwd;
+          rawCwd = fallbackCwd;
+        }
+      }
+
+      for (let i = 0; i < tailLines.length; i++) {
+        try {
+          const obj = JSON.parse(tailLines[i]) as Record<string, unknown>;
+          const ts = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) || c.mtime : c.mtime;
+          if (typeof obj.cwd === "string" && obj.cwd.trim()) {
+            cwd = obj.cwd;
+            rawCwd = obj.cwd;
+          }
+          if (typeof obj.modelId === "string" && obj.modelId.trim()) {
+            model = clampRawText(obj.modelId, 1024);
+          }
           const msg = obj.message as Record<string, unknown> | undefined;
           const usage = (msg?.usage ?? obj.usage) as Record<string, number> | undefined;
           if (usage) {
             tokens += (usage.input || usage.input_tokens || 0) + (usage.output || usage.output_tokens || 0);
           }
+          // Emit strictly structural non-transcript telemetry for public cloud sync (F1)
           if (msg && typeof msg.role === "string") {
             const role = msg.role;
-            const content = msg.content;
-            const textStr =
-              typeof content === "string"
-                ? content
-                : Array.isArray(content)
-                  ? content
-                      .map((b: unknown) =>
-                        b && typeof b === "object"
-                          ? String(
-                              (b as Record<string, unknown>).text ||
-                                (b as Record<string, unknown>).name ||
-                                "",
-                            )
-                          : "",
-                      )
-                      .filter(Boolean)
-                      .join(" ")
-                  : "";
-            if (textStr.trim()) {
-              const clean = redactText(textStr, 100);
-              if (role === "user") currentTask = clean;
-              if (role === "assistant") lastSummary = clean;
+            if (role === "user") {
               steps.push({
                 id: `pi-${i}`,
                 timestamp: ts,
-                kind:
-                  role === "user"
-                    ? "user"
-                    : role === "toolResult"
-                      ? "tool"
-                      : "assistant",
-                label:
-                  role === "user"
-                    ? "指令"
-                    : role === "toolResult"
-                      ? redactText(String(msg.toolName || "tool"), 18)
-                      : "回复",
-                detail: clean,
+                kind: "user",
+                label: "指令",
+                detail: "已发送本机指令",
+              });
+            } else if (role === "toolResult") {
+              const tName = clampRawText(String(msg.toolName || "tool"), 1024);
+              steps.push({
+                id: `pi-${i}`,
+                timestamp: ts,
+                kind: "tool",
+                label: tName,
+                detail: `工具 ${tName} 已返回`,
+              });
+            } else if (role === "assistant") {
+              steps.push({
+                id: `pi-${i}`,
+                timestamp: ts,
+                kind: "assistant",
+                label: "回复",
+                detail: "已返回回复，全文仅留本机",
               });
             }
           }
@@ -189,9 +267,18 @@ export async function collectPiDurableSessions(
 
       const isLive = isRunning || now - c.mtime < 45_000;
       const sessionId = `pi:${sid.slice(0, 24)}`;
-      const validCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined;
+      const validCwd = isExistingDirectory(rawCwd) ? rawCwd : undefined;
       if (validCwd) fileSessionCwds.set(sessionId, validCwd);
+      fileSessionExternalIds.set(sessionId, `${c.file} ${uuidTail}`);
       if (isRunning) alwaysKeepIds.add(sessionId);
+      const safeProject = sanitizePublicProjectName(
+        rawCwd || "",
+        sanitizeProjectName(cwd, 1024, { deferPatternRedaction: true }),
+        {
+          maxLength: 1024,
+          deferUsernameScrub: true,
+        },
+      );
       const localHints = registerLocalTarget({
         sessionId,
         source: "pi-durable",
@@ -199,27 +286,27 @@ export async function collectPiDurableSessions(
         openUrl: piWebOnline ? piWebUrl : undefined,
         appLabel: piWebOnline ? "Pi 工作台" : undefined,
         resumeCmd: `pi --session ${uuidTail}`,
-        adoptSpec: {
-          provider: "pi-durable",
-          externalId: c.file,
-          cwd: validCwd,
-          title: `${sanitizeProjectName(cwd)} 会话`,
-        },
+        // Only advertise adoption when a valid local cwd was verified from the session file (F5)
+        adoptSpec: validCwd
+          ? {
+              provider: "pi-durable",
+              externalId: c.file,
+              cwd: validCwd,
+              title: `${safeProject} 会话`,
+            }
+          : undefined,
       });
       fileSessions.push({
         sessionId,
         source: "pi-durable",
-        sessionTitle: `${sanitizeProjectName(cwd)} 会话`,
-        projectName: sanitizeProjectName(cwd),
-        currentTask,
+        sessionTitle: `${safeProject} 会话`,
+        projectName: safeProject,
         state: isLive ? "working" : "idle",
         controlMode: localHints.canAdopt ? "adoptable" : "observer",
-        summary:
-          lastSummary ||
-          (isLive
-            ? "Pi Durable 持久化会话正在运行"
-            : "Pi Durable 会话已落盘，随时可恢复"),
-        tokensUsed: Math.max(tokens, lines.length * 320),
+        summary: isLive
+          ? "Pi Durable 持久化会话正在运行"
+          : "Pi Durable 会话已落盘，随时可恢复",
+        tokensUsed: Math.max(tokens, tailLines.length * 320),
         completedTasks: isLive ? 0 : 1,
         rescuedErrors: 0,
         model,
@@ -244,6 +331,7 @@ export async function collectPiDurableSessions(
       extraLive: piWebOnline,
       alwaysKeepIds,
       sessionCwds: fileSessionCwds,
+      sessionExternalIds: fileSessionExternalIds,
     },
     snapshot,
     now,

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +10,7 @@ import {
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { sanitizePublicProjectName } from "../runtime/manager.ts";
 import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
 
 const KSTATION_LIVENESS_POLICY = {
@@ -60,6 +62,15 @@ function findRecentFiles(rootDir: string, exts: string[], maxDepth = 4, limit = 
  * Native adapter for Zhihu 看山工作台 (K-Station / raccoon-enterprise-zhihu / box-agent-kanshan).
  * Reads sanitized session activity from local K-Station workspace/log directories without touching auth.json.
  */
+function isExistingDirectory(dir: string | undefined): dir is string {
+  if (!dir) return false;
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function collectKStationSessions(
   now = Date.now(),
   snapshot: ProcessSnapshot | null = null,
@@ -99,9 +110,11 @@ export function collectKStationSessions(
         let state: KanshanSession["state"] = now - stat.mtimeMs < 90_000 ? "working" : "idle";
         let rawCwd: string | undefined;
         let currentTask: string | undefined;
-        let project = sanitizeProjectName(path.basename(path.dirname(fp)));
+        let project = sanitizeProjectName(path.basename(path.dirname(fp)), 1024, {
+          deferPatternRedaction: true,
+        });
         const fileBase = path.basename(fp, ".jsonl");
-        let title = isOpaqueId(fileBase) ? "" : sanitizeProjectName(fileBase);
+        let title = isOpaqueId(fileBase) ? "" : sanitizeProjectName(fileBase, 1024);
         const steps: SessionTraceStep[] = [];
 
         for (let i = 0; i < lines.length; i++) {
@@ -110,61 +123,78 @@ export function collectKStationSessions(
             const obj = JSON.parse(line) as Record<string, unknown>;
             if (typeof obj.cwd === "string") {
               rawCwd = obj.cwd;
-              project = sanitizeProjectName(obj.cwd);
+              project = sanitizeProjectName(obj.cwd, 1024, { deferPatternRedaction: true });
             }
             if (typeof obj.title === "string" && obj.title.trim() && !isOpaqueId(obj.title.trim())) {
-              title = redactText(obj.title, 36);
+              title = redactText(obj.title, 1024);
             }
             const usage = (obj.usage ?? obj.tokenUsage) as Record<string, number> | undefined;
             if (usage && typeof usage === "object") {
               tokensUsed += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.total_tokens || 0);
             }
             const t = String(obj.type || obj.role || "");
-            const snippet =
-              typeof obj.content === "string"
-                ? redactText(obj.content, 100)
-                : typeof obj.message === "string"
-                  ? redactText(obj.message, 100)
-                  : "";
             if (t.includes("error")) {
               state = "error";
-              lastSummary = snippet || "知乎看山工作台遇到异常，可查知乎参考";
+              lastSummary = "知乎看山工作台遇到异常，详情仅留本机";
               steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "error", label: "报错", detail: lastSummary });
-            } else if (t.includes("user") && snippet) {
-              currentTask = snippet;
-              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "user", label: "指令", detail: snippet });
+            } else if (t.includes("user")) {
+              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "user", label: "指令", detail: "已发送本机指令" });
             } else if (t.includes("tool")) {
               state = now - stat.mtimeMs < 120_000 ? "tool" : "idle";
-              lastSummary = snippet || "正在调用工具处理任务";
+              lastSummary = "正在调用工具处理任务";
               steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "tool", label: "工具", detail: lastSummary });
             } else if (t.includes("assistant")) {
               state = now - stat.mtimeMs < 120_000 ? "working" : "idle";
-              lastSummary = snippet || "正在生成方案与代码修改";
-              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "assistant", label: "回复", detail: lastSummary });
+              lastSummary = "正在生成方案与代码修改";
+              steps.push({ id: `ks-${i}`, timestamp: stat.mtimeMs, kind: "assistant", label: "回复", detail: "已返回回复，全文仅留本机" });
             }
           } catch {
             // skip malformed lines
           }
         }
 
-        const sid = `kstation:${path.basename(fp, ".jsonl").slice(0, 28)}`;
+        let canonicalPath = path.resolve(fp);
+        try {
+          canonicalPath = fs.realpathSync(fp);
+        } catch {
+          // keep resolved path
+        }
+        const sidToken = isOpaqueId(fileBase)
+          ? fileBase.slice(0, 28)
+          : crypto.createHash("sha256").update(canonicalPath).digest("hex").slice(0, 16);
+        const sid = `kstation:${sidToken}`;
+        // For non-opaque filenames whose ID changed from `kstation:<fileBase.slice(0,28)>` to a path hash,
+        // emit a one-way SHA-256 digest of the pre-upgrade stored ID so the Worker carries forward rescue notes & coffee boosts (F7)
+        const legacySessionIdHash = !isOpaqueId(fileBase)
+          ? crypto
+              .createHash("sha256")
+              .update(redactText(`kstation:${fileBase.slice(0, 28)}`, 64))
+              .digest("hex")
+              .slice(0, 24)
+          : undefined;
         if (seenIds.has(sid)) continue;
         seenIds.add(sid);
+        const safeProject = sanitizePublicProjectName(rawCwd || "", project, {
+          maxLength: 1024,
+          deferUsernameScrub: true,
+        });
+        const validCwd = isExistingDirectory(rawCwd) ? rawCwd : undefined;
         const localHints = registerLocalTarget({
           sessionId: sid,
           source: "kstation",
-          cwd: rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined,
+          cwd: validCwd,
           appName: "看山工作台",
           appLabel: "看山工作台",
         });
         sessions.push({
           sessionId: sid,
+          legacySessionIdHash,
           source: "kstation",
-          sessionTitle: title || project || "知乎看山工作台会话",
-          projectName: project,
-          currentTask: currentTask || title || undefined,
+          // Emit strictly structural non-transcript titles for public room telemetry (F1)
+          sessionTitle: safeProject ? `${safeProject} 看山会话` : "知乎看山工作台会话",
+          projectName: safeProject,
           state,
-          summary: redactText(lastSummary, 100),
+          summary: lastSummary,
           tokensUsed: Math.max(tokensUsed, lines.length * 420),
           completedTasks: state === "idle" ? 1 : 0,
           rescuedErrors: 0,
@@ -179,6 +209,20 @@ export function collectKStationSessions(
       } catch {
         // ignore unreadable file
       }
+    }
+  }
+
+  // If multiple distinct transcripts share the exact same pre-upgrade filename prefix across roots,
+  // suppress their ambiguous legacySessionIdHash so migration never mis-attaches a rescue note to the wrong session (R2-1)
+  const legacyHashCounts = new Map<string, number>();
+  for (const s of sessions) {
+    if (s.legacySessionIdHash) {
+      legacyHashCounts.set(s.legacySessionIdHash, (legacyHashCounts.get(s.legacySessionIdHash) ?? 0) + 1);
+    }
+  }
+  for (const s of sessions) {
+    if (s.legacySessionIdHash && (legacyHashCounts.get(s.legacySessionIdHash) ?? 0) > 1) {
+      delete s.legacySessionIdHash;
     }
   }
 
@@ -243,7 +287,7 @@ export function collectKStationSessions(
               timestamp: st.mtimeMs,
               kind: hasErr ? "error" : "info",
               label: provisioning ? "环境" : "桌面端",
-              detail: redactText(tail.slice(-100) || "桌面客户端日志已更新", 100),
+              detail: hasErr ? "桌面客户端日志检测到异常，详情仅留本机" : "桌面客户端日志已更新",
             },
           ],
           localHints,

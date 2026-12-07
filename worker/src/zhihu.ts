@@ -37,11 +37,37 @@ function resolveSecret(env: ZhihuEnv, override?: string | null): string {
   return (override?.trim() || env.ZHIHU_ACCESS_SECRET?.trim() || "").trim();
 }
 
+function createUpstreamSignal(
+  timeoutMs: number,
+  outerSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onOuterAbort = () => controller.abort(outerSignal?.reason);
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      controller.abort(outerSignal.reason);
+    } else {
+      outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new Error("Upstream fetch timeout"));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      outerSignal?.removeEventListener("abort", onOuterAbort);
+    },
+  };
+}
+
 export async function fetchZhihuHotList(
   env: ZhihuEnv,
   overrideSecret?: string | null,
   limit = 18,
   forceRefresh = false,
+  signal?: AbortSignal,
 ): Promise<{
   items: ZhihuHotItem[];
   source: "zhihu_open_api" | "zhihu_hot_live" | "fallback";
@@ -59,11 +85,12 @@ export async function fetchZhihuHotList(
   }
 
   // 1. Official Zhihu Open Platform hot_list API when Access Secret is configured
-  if (secret) {
+  if (secret && !signal?.aborted) {
+    const upstream = createUpstreamSignal(5000, signal);
     try {
       const resp = await fetch(
         `https://developer.zhihu.com/api/v1/content/hot_list?Limit=${Math.min(30, Math.max(5, limit))}`,
-        { headers: zhihuHeaders(secret) },
+        { headers: zhihuHeaders(secret), signal: upstream.signal },
       );
       if (resp.ok) {
         const json = (await resp.json()) as {
@@ -100,21 +127,26 @@ export async function fetchZhihuHotList(
       }
     } catch {
       // Fall through to live public Zhihu hot feed
+    } finally {
+      upstream.cleanup();
     }
   }
 
   // 2. Public live Zhihu hot-list feed (real-time Zhihu data without secret)
-  try {
-    const resp = await fetch(
-      `https://api.zhihu.com/topstory/hot-list?limit=${Math.min(30, Math.max(8, limit))}`,
-      {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-          Accept: "application/json",
+  if (!signal?.aborted) {
+    const upstream = createUpstreamSignal(5000, signal);
+    try {
+      const resp = await fetch(
+        `https://api.zhihu.com/topstory/hot-list?limit=${Math.min(30, Math.max(8, limit))}`,
+        {
+          headers: {
+            "User-Agent":
+              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+            Accept: "application/json",
+          },
+          signal: upstream.signal,
         },
-      },
-    );
+      );
     if (resp.ok) {
       const json = (await resp.json()) as {
         data?: Array<{
@@ -163,8 +195,11 @@ export async function fetchZhihuHotList(
         return { ...hotCache, hasAccessSecret };
       }
     }
-  } catch {
-    // Fall through to honest degraded snapshot
+    } catch {
+      // Fall through to honest degraded snapshot
+    } finally {
+      upstream.cleanup();
+    }
   }
 
   if (hotCache) {

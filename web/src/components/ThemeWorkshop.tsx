@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
-import { MCP_THEME_WORKFLOW_STEPS, type ThemePack } from "../../../packages/shared/src/index.ts";
-import { COPY } from "../copy.ts";
+import type { ThemePack } from "../../../packages/shared/src/index.ts";
+import { getMcpWorkflowSteps, useI18n } from "../i18n.tsx";
 
 interface ThemeWorkshopProps {
   roomId: string;
   themes: ThemePack[];
+  rawThemes?: ThemePack[];
   activeTheme: ThemePack;
+  rawActiveTheme?: ThemePack;
   busy: boolean;
   onSwitch: (themeId: string) => void;
   onGenerate: (prompt: string) => Promise<boolean>;
@@ -16,15 +18,21 @@ interface ThemeWorkshopProps {
 export function ThemeWorkshop({
   roomId,
   themes,
+  rawThemes,
   activeTheme,
+  rawActiveTheme,
   busy,
   onSwitch,
   onGenerate,
   onApplyJson,
 }: ThemeWorkshopProps) {
+  const canonicalTheme = rawActiveTheme ?? activeTheme;
+  const resolveCanonicalTheme = (themeId: string, fallback: ThemePack): ThemePack =>
+    rawThemes?.find((rt) => rt.id === themeId) ?? fallback;
+  const { lang, copy } = useI18n();
   const [prompt, setPrompt] = useState("");
   const [subTab, setSubTab] = useState<"mcp" | "json">("mcp");
-  const [jsonDraft, setJsonDraft] = useState(() => JSON.stringify(activeTheme, null, 2));
+  const [jsonDraft, setJsonDraft] = useState(() => JSON.stringify(canonicalTheme, null, 2));
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -59,9 +67,9 @@ export function ThemeWorkshop({
     try {
       const parsed = JSON.parse(jsonDraft);
       const ok = await onApplyJson(parsed);
-      if (!ok) setJsonError("主题校验未通过，请检查必填字段。");
+      if (!ok) setJsonError(copy.workshopJsonInvalidSchema);
     } catch {
-      setJsonError("JSON 语法有误，请检查括号与引号。");
+      setJsonError(copy.workshopJsonSyntaxError);
     }
   };
 
@@ -78,8 +86,8 @@ export function ThemeWorkshop({
   return (
     <>
       <div>
-        <h2 className="panel-heading">{COPY.workshopTitle}</h2>
-        <p className="panel-sub">{COPY.workshopSubtitle}</p>
+        <h2 className="panel-heading">{copy.workshopTitle}</h2>
+        <p className="panel-sub">{copy.workshopSubtitle}</p>
       </div>
 
       <div className="theme-list">
@@ -87,10 +95,10 @@ export function ThemeWorkshop({
           const isActive = t.id === activeTheme.id;
           const kindLabel =
             t.kind === "primary"
-              ? COPY.workshopPrimaryTag
+              ? copy.workshopPrimaryTag
               : t.kind === "lightweight"
-                ? COPY.workshopLiteTag
-                : COPY.workshopCustomTag;
+                ? copy.workshopLiteTag
+                : copy.workshopCustomTag;
           return (
             <div key={t.id} className={`theme-card ${isActive ? "active" : ""}`}>
               <div style={{ minWidth: 0 }}>
@@ -108,10 +116,10 @@ export function ThemeWorkshop({
                 disabled={isActive || busy}
                 onClick={() => {
                   onSwitch(t.id);
-                  setJsonDraft(JSON.stringify(t, null, 2));
+                  setJsonDraft(JSON.stringify(resolveCanonicalTheme(t.id, t), null, 2));
                 }}
               >
-                {isActive ? COPY.workshopActiveState : COPY.workshopSwitchAction}
+                {isActive ? copy.workshopActiveState : copy.workshopSwitchAction}
               </button>
             </div>
           );
@@ -120,14 +128,14 @@ export function ThemeWorkshop({
 
       <form className="detail-section" onSubmit={handleGenerate}>
         <label style={{ fontSize: 13, fontWeight: 600 }} htmlFor="theme-prompt-input">
-          用一句话生成新主题包
+          {copy.workshopPromptLabel}
         </label>
         <input
           id="theme-prompt-input"
           className="text-input"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          placeholder={COPY.workshopPromptPlaceholder}
+          placeholder={copy.workshopPromptPlaceholder}
         />
         <div className="action-row">
           <button
@@ -137,23 +145,23 @@ export function ThemeWorkshop({
             aria-busy={busy}
           >
             <Sparkles size={14} />
-            <span>{COPY.workshopGenerateAction}</span>
+            <span>{copy.workshopGenerateAction}</span>
           </button>
           <button
             type="button"
             className="ghost-btn"
             disabled={busy}
-            onClick={() => onGenerate("深夜京都拉面馆")}
+            onClick={() => onGenerate(copy.workshopQuickRamenPrompt)}
           >
-            试切拉面馆
+            {copy.workshopQuickRamen}
           </button>
           <button
             type="button"
             className="ghost-btn"
             disabled={busy}
-            onClick={() => onGenerate("北极号轨道舰桥")}
+            onClick={() => onGenerate(copy.workshopQuickStarshipPrompt)}
           >
-            试切轨道舰桥
+            {copy.workshopQuickStarship}
           </button>
         </div>
       </form>
@@ -165,34 +173,34 @@ export function ThemeWorkshop({
             className={subTab === "mcp" ? "nav-btn active" : "ghost-btn"}
             onClick={() => setSubTab("mcp")}
           >
-            {COPY.workshopMcpTab}
+            {copy.workshopMcpTab}
           </button>
           <button
             type="button"
             className={subTab === "json" ? "nav-btn active" : "ghost-btn"}
             onClick={() => {
-              setJsonDraft(JSON.stringify(activeTheme, null, 2));
+              setJsonDraft(JSON.stringify(canonicalTheme, null, 2));
               setSubTab("json");
             }}
           >
-            {COPY.workshopJsonTab}
+            {copy.workshopJsonTab}
           </button>
         </div>
 
         {subTab === "mcp" ? (
           <>
             <p className="panel-sub" style={{ fontSize: 12 }}>
-              外部 AI 接入后，按以下 4 步就能产出同等精致的 2.5D 微缩场景并热切到当前房间：
+              {copy.workshopMcpIntro}
             </p>
             <div className="rescue-box" style={{ gap: 5, fontSize: 12 }}>
-              {MCP_THEME_WORKFLOW_STEPS.map((step) => (
+              {getMcpWorkflowSteps(lang).map((step) => (
                 <div key={step}>{step}</div>
               ))}
             </div>
             <pre className="code-block">{mcpSnippet}</pre>
             <button type="button" className="ghost-btn" onClick={copyMcp}>
               {copied ? <Check size={13} /> : <Copy size={13} />}
-              <span>{copied ? COPY.workshopCopiedAction : COPY.workshopCopyAction}</span>
+              <span>{copied ? copy.workshopCopiedAction : copy.workshopCopyAction}</span>
             </button>
           </>
         ) : (
@@ -210,7 +218,7 @@ export function ThemeWorkshop({
               onClick={handleApplyJson}
               disabled={busy}
             >
-              {COPY.workshopJsonApplyAction}
+              {copy.workshopJsonApplyAction}
             </button>
           </>
         )}

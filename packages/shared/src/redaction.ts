@@ -26,6 +26,15 @@ export function isOpaqueId(value: string): boolean {
   );
 }
 
+/** Collapse whitespace and clamp length without mutating interior substrings (used pre-boundary so full pairing tokens stay matchable). */
+export function clampRawText(input: string, maxLength = 1024): string {
+  const out = String(input ?? "").replace(/\s+/g, " ").trim();
+  if (out.length > maxLength) {
+    return `${out.slice(0, maxLength - 1)}…`;
+  }
+  return out;
+}
+
 export function redactText(input: string, maxLength = 140): string {
   let out = String(input ?? "").replace(/\s+/g, " ").trim();
   for (const [pattern, replacement] of SECRET_PATTERNS) {
@@ -53,9 +62,15 @@ function tailSegments(value: string, max: number): string {
   return out || value.slice(-max);
 }
 
-export function sanitizeProjectName(cwdOrName: string): string {
+export function sanitizeProjectName(
+  cwdOrName: string,
+  maxLength = 36,
+  options?: { deferPatternRedaction?: boolean },
+): string {
   const cleaned = String(cwdOrName ?? "").trim().replace(/[\\/]+$/, "");
   if (!cleaned) return "本地项目";
+  const finalize = (val: string) =>
+    options?.deferPatternRedaction ? clampRawText(val, maxLength) : redactText(val, maxLength);
 
   // Encoded home dirs: "-Users-<name>-rest" / "--Users-<name>-rest--".
   // Strip the OS username segment entirely; keep only the project remainder.
@@ -64,7 +79,7 @@ export function sanitizeProjectName(cwdOrName: string): string {
     const afterUser = encoded[1].match(/^[^-]+-(.*)$/);
     const rest = afterUser ? afterUser[1].replace(/-+$/, "") : "";
     if (!rest) return "本地项目";
-    return redactText(tailSegments(rest, 36), 36);
+    return finalize(tailSegments(rest, maxLength));
   }
 
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
@@ -74,5 +89,5 @@ export function sanitizeProjectName(cwdOrName: string): string {
   if (parts.length >= 2 && (parts[parts.length - 2] === "Users" || parts[parts.length - 2] === "home")) {
     return "本地项目";
   }
-  return redactText(base, 36);
+  return finalize(base);
 }

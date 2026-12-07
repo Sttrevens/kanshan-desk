@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -10,27 +11,30 @@ import type {
   SessionLocalHints,
 } from "../../shared/src/index.ts";
 import {
-  ALLOWED_BRIDGE_ORIGINS,
+  buildAllowedOrigins,
+  generateBridgeToken,
   isAuthorizedBridgeRequest,
+  resolveBrowserOpenCommand,
 } from "./bridge-auth.ts";
 import type { ManagedRuntimeManager } from "./runtime/manager.ts";
-import { isProviderAvailable, probeManagedProviders } from "./runtime/providers-probe.ts";
-import type { AdoptSessionSpec } from "./runtime/types.ts";
+import {
+  getProviderDescriptor,
+  isProviderAvailable,
+  probeManagedProviders,
+  probeManagedProvidersAsync,
+} from "./runtime/providers-probe.ts";
+import type { AdoptSessionSpec, ManagedSessionSnapshot } from "./runtime/types.ts";
 
 export interface LocalSessionTarget {
   sessionId: string;
   source: AgentSource;
   cwd?: string;
-  /** Exact session-level GUI or Web deep link (e.g. codex://threads/<id>, cursor://file/<cwd>, http://127.0.0.1:30141/?session=<id>) */
   sessionUrl?: string;
   sessionUrlLabel?: string;
-  /** Exact CLI resume command (e.g. codex resume <id>, claude --resume <id>) */
   resumeCmd?: string;
-  /** App-level foreground focus fallback when no exact session deep link exists */
   appName?: string;
   appLabel?: string;
   openUrl?: string;
-  /** Optional adoption spec enabling seamless upgrade from passive observer to live managed control */
   adoptSpec?: AdoptSessionSpec;
 }
 
@@ -38,12 +42,29 @@ export interface LocalActionServerOptions {
   authToken?: string;
   manager?: ManagedRuntimeManager;
   onTriggerSync?: () => void;
+  extraAllowedOrigins?: string[];
+  onListening?: () => void;
+  onListenError?: (err: NodeJS.ErrnoException) => void;
 }
 
-const targetRegistry = new Map<string, LocalSessionTarget>();
+let targetRegistry = new Map<string, LocalSessionTarget>();
+let stagingTargetRegistry: Map<string, LocalSessionTarget> | null = null;
 
 let cachedSchemes: Set<string> | null = null;
 let cachedApps: Set<string> | null = null;
+
+function isDesktopOpenSupported(): boolean {
+  return process.platform === "darwin";
+}
+
+function isExistingDirectory(dir: string | undefined): dir is string {
+  if (!dir) return false;
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 function scanMacApplications(): { schemes: Set<string>; apps: Set<string> } {
   if (cachedSchemes && cachedApps) {
@@ -88,13 +109,17 @@ function scanMacApplications(): { schemes: Set<string>; apps: Set<string> } {
 
 export function isMacAppInstalled(appName: string | undefined): boolean {
   if (!appName) return false;
-  if (process.platform !== "darwin") return false;
+  if (!isDesktopOpenSupported()) return false;
   if (appName === "Terminal" || appName === "Finder") return true;
   const { apps } = scanMacApplications();
   return apps.has(appName);
 }
 
-export function isUrlSchemeSupported(urlStr: string | undefined): boolean {
+export function isUrlSchemeSupported(
+  urlStr: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+  executableFinder?: (bin: string) => string | undefined,
+): boolean {
   if (!urlStr) return false;
   let parsed: URL;
   try {
@@ -103,33 +128,40 @@ export function isUrlSchemeSupported(urlStr: string | undefined): boolean {
     return false;
   }
   const scheme = parsed.protocol.replace(/:$/, "").toLowerCase();
-  if (scheme === "http" || scheme === "https") return true;
-  if (process.platform !== "darwin") return false;
+  // Cross-platform capability check for http(s) links (macOS open, Linux xdg-open, Windows rundll32)
+  if (scheme === "http" || scheme === "https") {
+    return Boolean(resolveBrowserOpenCommand(platform, parsed.toString(), executableFinder));
+  }
+  if (platform !== "darwin") return false;
   const { schemes } = scanMacApplications();
   return schemes.has(scheme);
 }
 
 export function detectInstalledEditor(): { appName: string; label: string } | null {
+  if (!isDesktopOpenSupported()) return null;
   if (isMacAppInstalled("Cursor")) return { appName: "Cursor", label: "Cursor" };
   if (isMacAppInstalled("Visual Studio Code")) return { appName: "Visual Studio Code", label: "VS Code" };
   return null;
 }
 
 export function registerLocalTarget(target: LocalSessionTarget): SessionLocalHints {
-  targetRegistry.set(target.sessionId, target);
+  (stagingTargetRegistry ?? targetRegistry).set(target.sessionId, target);
   const canOpenSessionUrl = isUrlSchemeSupported(target.sessionUrl);
   const canFocusApp = Boolean(
     (target.openUrl && isUrlSchemeSupported(target.openUrl)) || isMacAppInstalled(target.appName),
   );
-  const canOpenFolder = Boolean(target.cwd && fs.existsSync(target.cwd));
+  const canOpenFolder = isDesktopOpenSupported() && isExistingDirectory(target.cwd);
   const editor = canOpenFolder ? detectInstalledEditor() : null;
-  const canAdopt = Boolean(target.adoptSpec && isProviderAvailable(target.adoptSpec.provider));
+  const adoptDesc = target.adoptSpec ? getProviderDescriptor(target.adoptSpec.provider) : undefined;
+  const canAdopt = Boolean(
+    target.adoptSpec && adoptDesc?.available && adoptDesc.supportsResume,
+  );
   return {
     canOpenSessionUrl,
     sessionUrlLabel: canOpenSessionUrl ? target.sessionUrlLabel || target.appLabel || "客户端" : undefined,
     canFocusApp,
     canOpenFolder,
-    canResumeTerminal: Boolean(target.resumeCmd),
+    canResumeTerminal: isDesktopOpenSupported() && Boolean(target.resumeCmd),
     canAdopt,
     managedProvider: canAdopt ? target.adoptSpec?.provider : undefined,
     appLabel: target.appLabel || target.appName,
@@ -137,8 +169,56 @@ export function registerLocalTarget(target: LocalSessionTarget): SessionLocalHin
   };
 }
 
+/**
+ * Stages local targets into an off-line map during async discovery so `/health`, `/action`, and `/managed/adopt`
+ * keep serving the complete previous registry until discovery finishes and swaps atomically (F6).
+ */
+export function beginLocalTargetCollection(): void {
+  stagingTargetRegistry = new Map<string, LocalSessionTarget>();
+}
+
+export function commitLocalTargetCollection(): void {
+  if (stagingTargetRegistry) {
+    targetRegistry = stagingTargetRegistry;
+    stagingTargetRegistry = null;
+  }
+}
+
+export function abortLocalTargetCollection(): void {
+  stagingTargetRegistry = null;
+}
+
+/**
+ * Rekeys a staged (or active) local target when outbound sessionId sanitization rewrites a passive ID,
+ * keeping `/health` target maps aligned with synced public sessionIds without ever overwriting another
+ * session's existing target on collision (F10/R2-2).
+ */
+export function rekeyLocalTarget(fromSessionId: string, toSessionId: string): string {
+  if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return toSessionId;
+  const registry = stagingTargetRegistry ?? targetRegistry;
+  const existing = registry.get(fromSessionId);
+  if (!existing) return toSessionId;
+  let finalId = toSessionId;
+  if (registry.has(finalId)) {
+    const nsMatch = finalId.match(
+      /^(managed:(?:codex|claude-code|pi-durable|pi|antigravity):|(?:codex|cc|claude|pi-job|pi|kstation|agy|antigravity):|custom-)/,
+    );
+    const nsPrefix = nsMatch ? nsMatch[0] : "";
+    const disambig = crypto
+      .createHash("sha256")
+      .update(`${fromSessionId}\0${existing.cwd ?? ""}\0${finalId}`)
+      .digest("hex")
+      .slice(0, 16);
+    finalId = `${nsPrefix}${disambig}`;
+  }
+  registry.delete(fromSessionId);
+  registry.set(finalId, { ...existing, sessionId: finalId });
+  return finalId;
+}
+
 export function clearLocalTargets(): void {
   targetRegistry.clear();
+  stagingTargetRegistry = null;
 }
 
 export function getLocalTarget(sessionId: string): LocalSessionTarget | undefined {
@@ -170,14 +250,38 @@ function escapeSingleQuotedShell(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-async function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<T | null> {
-  let rawBody = "";
-  for await (const chunk of req) {
-    rawBody += String(chunk);
-    if (rawBody.length > maxBytes) break;
-  }
+/**
+ * Decodes request JSON body using intact UTF-8 Buffer concatenation (F16) and catches
+ * client-disconnect / aborted stream errors so they never escape as unhandled rejections (F11).
+ */
+export async function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 64 * 1024): Promise<T | null> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let exceeded = false;
+  // Drain bounded excess bytes instead of breaking early (which destroys the socket and causes ECONNRESET before HTTP 400/413 can be read) (F10)
+  const hardDrainLimit = Math.max(maxBytes * 16, 1024 * 1024);
   try {
-    return JSON.parse(rawBody) as T;
+    for await (const chunk of req) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        exceeded = true;
+        chunks.length = 0;
+        if (totalBytes > hardDrainLimit) {
+          return null;
+        }
+        continue;
+      }
+      if (!exceeded) {
+        chunks.push(buf);
+      }
+    }
+  } catch {
+    return null;
+  }
+  if (exceeded) return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as T;
   } catch {
     return null;
   }
@@ -210,17 +314,16 @@ export async function executeLocalAction(
     return { ok: false, message: "本机桥接未找到该会话，请等待同步刷新。" };
   }
 
-  if (process.platform !== "darwin") {
-    return {
-      ok: false,
-      message: "当前系统暂仅支持复制恢复命令，macOS 支持直接跳转。",
-      resumeCmd: target.resumeCmd,
-    };
-  }
-
   if (action === "open_session_url") {
     if (!target.sessionUrl || !isUrlSchemeSupported(target.sessionUrl)) {
-      return { ok: false, message: "本机未注册该会话的直达协议。" };
+      return { ok: false, message: "本机未注册该会话的直达协议或浏览器打开命令。" };
+    }
+    const browserCmd = resolveBrowserOpenCommand(process.platform, target.sessionUrl);
+    if (browserCmd) {
+      const r = await runCommand(browserCmd.cmd, browserCmd.args);
+      return r.ok
+        ? { ok: true, message: `已在 ${target.sessionUrlLabel || "浏览器"} 中打开该会话。` }
+        : { ok: false, message: `打开会话链接失败：${r.error}` };
     }
     const r = await runCommand("open", [target.sessionUrl]);
     return r.ok
@@ -230,10 +333,20 @@ export async function executeLocalAction(
 
   if (action === "focus_app") {
     if (target.openUrl && isUrlSchemeSupported(target.openUrl)) {
-      const r = await runCommand("open", [target.openUrl]);
+      const browserCmd = resolveBrowserOpenCommand(process.platform, target.openUrl);
+      const r = browserCmd
+        ? await runCommand(browserCmd.cmd, browserCmd.args)
+        : await runCommand("open", [target.openUrl]);
       return r.ok
         ? { ok: true, message: `已打开 ${target.appLabel || target.openUrl}` }
         : { ok: false, message: `打开页面失败：${r.error}` };
+    }
+    if (!isDesktopOpenSupported()) {
+      return {
+        ok: false,
+        message: "当前系统暂不支持唤起原生桌面窗口，请使用浏览器链接或恢复命令。",
+        resumeCmd: target.resumeCmd,
+      };
     }
     if (!target.appName || !isMacAppInstalled(target.appName)) {
       return { ok: false, message: `本机未检测到 ${target.appName || "对应桌面端"}。` };
@@ -242,6 +355,14 @@ export async function executeLocalAction(
     return r.ok
       ? { ok: true, message: `已唤起 ${target.appLabel || target.appName}` }
       : { ok: false, message: `唤起 ${target.appName} 失败。` };
+  }
+
+  if (!isDesktopOpenSupported()) {
+    return {
+      ok: false,
+      message: "当前系统暂仅支持复制恢复命令，macOS 支持直接跳转。",
+      resumeCmd: target.resumeCmd,
+    };
   }
 
   if (action === "open_folder") {
@@ -290,28 +411,127 @@ export async function executeLocalAction(
 }
 
 function isValidProvider(v: unknown): v is ManagedProviderId {
-  return v === "codex" || v === "claude-code" || v === "pi-durable" || v === "antigravity";
+  return typeof v === "string" && Boolean(getProviderDescriptor(v as ManagedProviderId));
 }
 
 function isValidPermissionMode(v: unknown): v is ManagedPermissionMode {
-  return v === "ask" || v === "workspace-write" || v === "read-only";
+  return v === "ask" || v === "workspace-write" || v === "host-write" || v === "read-only";
+}
+
+/**
+ * Backpressure-aware SSE writer that pauses streaming whenever `res.write()` returns `false`
+ * and coalesces all updates occurring while paused into a single fresh `snapshot` emitted on `drain` (F2).
+ */
+export interface SseWritableResponse {
+  writableEnded?: boolean;
+  destroyed?: boolean;
+  write(chunk: string): boolean;
+  once(event: string, listener: (...args: unknown[]) => void): unknown;
+  off?(event: string, listener: (...args: unknown[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
+}
+
+export function createSseClientWriter(
+  res: SseWritableResponse,
+  getSnapshotPayload: () => Record<string, unknown>,
+): {
+  sendEvent: (event: string, data: unknown) => void;
+  sendHeartbeat: () => void;
+  close: () => void;
+} {
+  let closed = false;
+  let paused = false;
+  let dirtyWhilePaused = false;
+  // Track bounded session removals observed while backpressured so the recovery snapshot tells the browser
+  // not to reinsert a session that started and closed during the pause (R2-4)
+  const removedWhilePaused = new Set<string>();
+  const MAX_TRACKED_REMOVALS = 64;
+
+  const isWritable = () => !closed && !res.writableEnded && !res.destroyed;
+
+  const writeRaw = (frame: string): boolean => {
+    if (!isWritable()) return false;
+    try {
+      const ok = res.write(frame);
+      if (!ok) {
+        paused = true;
+        res.once("drain", onDrain);
+      }
+      return ok;
+    } catch {
+      closed = true;
+      return false;
+    }
+  };
+
+  const onDrain = () => {
+    if (!isWritable()) return;
+    paused = false;
+    if (dirtyWhilePaused) {
+      dirtyWhilePaused = false;
+      const basePayload = getSnapshotPayload();
+      const removedIds = Array.from(removedWhilePaused);
+      removedWhilePaused.clear();
+      const recoveryPayload =
+        removedIds.length > 0 ? { ...basePayload, removedSessionIds: removedIds } : basePayload;
+      writeRaw(`event: snapshot\ndata: ${JSON.stringify(recoveryPayload)}\n\n`);
+    }
+  };
+
+  return {
+    sendEvent: (event: string, data: unknown) => {
+      if (!isWritable()) return;
+      if (paused) {
+        // Coalesce all intermediate snapshots/updates into a single fresh snapshot upon drain (O(1) memory, F2/R2-4)
+        dirtyWhilePaused = true;
+        if (event === "session_removed" && data && typeof data === "object") {
+          const sid = (data as { sessionId?: unknown }).sessionId;
+          if (typeof sid === "string" && sid) {
+            if (removedWhilePaused.size >= MAX_TRACKED_REMOVALS) {
+              const oldest = removedWhilePaused.values().next().value;
+              if (oldest) removedWhilePaused.delete(oldest);
+            }
+            removedWhilePaused.add(sid);
+          }
+        } else if (event === "session_updated" && data && typeof data === "object") {
+          const sid = (data as { sessionId?: unknown }).sessionId;
+          if (typeof sid === "string" && sid) removedWhilePaused.delete(sid);
+        }
+        return;
+      }
+      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    },
+    sendHeartbeat: () => {
+      if (!isWritable() || paused) return;
+      writeRaw(": ping\n\n");
+    },
+    close: () => {
+      closed = true;
+      dirtyWhilePaused = false;
+      removedWhilePaused.clear();
+      if (typeof res.off === "function") res.off("drain", onDrain);
+      else if (typeof res.removeListener === "function") res.removeListener("drain", onDrain);
+    },
+  };
 }
 
 export function startLocalActionServer(
   port = 47891,
   options?: LocalActionServerOptions,
 ): http.Server | null {
-  const authToken = options?.authToken?.trim() || "";
+  // Always require a non-empty pairing token on private control routes (never allow unauthenticated execution)
+  const authToken = options?.authToken?.trim() || generateBridgeToken();
   const manager = options?.manager;
+  const allowedOrigins = buildAllowedOrigins(options?.extraAllowedOrigins);
+  const fallbackOrigin = Array.from(allowedOrigins)[0] || "https://agentpet.4dgames.space";
 
-  const checkAuth = (req: http.IncomingMessage, url: URL): boolean => {
-    if (!authToken) return true;
-    return isAuthorizedBridgeRequest(req, url, authToken);
+  const checkAuth = (req: http.IncomingMessage): boolean => {
+    return isAuthorizedBridgeRequest(req, authToken, allowedOrigins);
   };
 
   const server = http.createServer(async (req, res) => {
     const origin = String(req.headers.origin || "");
-    const allowOrigin = ALLOWED_BRIDGE_ORIGINS.has(origin) ? origin : "https://agentpet.4dgames.space";
+    const allowOrigin = allowedOrigins.has(origin) ? origin : fallbackOrigin;
     const headers: Record<string, string> = {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": allowOrigin,
@@ -321,39 +541,48 @@ export function startLocalActionServer(
       Vary: "Origin",
     };
 
+    try {
+
     if (req.method === "OPTIONS") {
+      if (!origin || !allowedOrigins.has(origin)) {
+        res.writeHead(403, headers);
+        res.end();
+        return;
+      }
       res.writeHead(204, headers);
       res.end();
       return;
     }
 
-    if (origin && !ALLOWED_BRIDGE_ORIGINS.has(origin)) {
+    if (!origin || !allowedOrigins.has(origin)) {
       res.writeHead(403, headers);
       res.end(JSON.stringify({ ok: false, message: "Origin not allowed" }));
       return;
     }
 
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
-    const authed = checkAuth(req, url);
+    const authed = checkAuth(req);
 
     if (req.method === "GET" && url.pathname === "/health") {
       const editor = detectInstalledEditor();
       const providers = manager ? manager.getProviders() : probeManagedProviders();
+      const desktopOpen = isDesktopOpenSupported();
       const targets = authed
         ? Array.from(targetRegistry.values()).map((t) => {
             const canOpenSessionUrl = isUrlSchemeSupported(t.sessionUrl);
             const canFocusApp = Boolean(
               (t.openUrl && isUrlSchemeSupported(t.openUrl)) || isMacAppInstalled(t.appName),
             );
-            const canOpenFolder = Boolean(t.cwd && fs.existsSync(t.cwd));
-            const canAdopt = Boolean(t.adoptSpec && isProviderAvailable(t.adoptSpec.provider));
+            const canOpenFolder = desktopOpen && isExistingDirectory(t.cwd);
+            const tAdoptDesc = t.adoptSpec ? getProviderDescriptor(t.adoptSpec.provider) : undefined;
+            const canAdopt = Boolean(t.adoptSpec && tAdoptDesc?.available && tAdoptDesc.supportsResume);
             return {
               sessionId: t.sessionId,
               canOpenSessionUrl,
               sessionUrlLabel: canOpenSessionUrl ? t.sessionUrlLabel || t.appLabel || "客户端" : undefined,
               canFocusApp,
               canOpenFolder,
-              canResumeTerminal: Boolean(t.resumeCmd),
+              canResumeTerminal: desktopOpen && Boolean(t.resumeCmd),
               canAdopt,
               managedProvider: canAdopt ? t.adoptSpec?.provider : undefined,
               appLabel: t.appLabel || t.appName,
@@ -365,7 +594,7 @@ export function startLocalActionServer(
       const managedTargets =
         authed && manager
           ? manager.listSnapshots().map((s) => {
-              const canOpenFolder = Boolean(s.cwd && fs.existsSync(s.cwd));
+              const canOpenFolder = desktopOpen && isExistingDirectory(s.cwd);
               return {
                 sessionId: s.sessionId,
                 canOpenFolder,
@@ -381,7 +610,7 @@ export function startLocalActionServer(
         JSON.stringify({
           ok: true,
           port,
-          authRequired: Boolean(authToken),
+          authRequired: true,
           authenticated: authed,
           controlCapable: Boolean(manager),
           providers: providers.map((p) => ({
@@ -391,9 +620,11 @@ export function startLocalActionServer(
             binary: p.binary,
             available: p.available,
             supportsApprovals: p.supportsApprovals,
+            supportedPermissionModes: p.supportedPermissionModes,
             supportsResume: p.supportsResume,
             supportsDiff: p.supportsDiff,
-            reasonUnavailable: p.reasonUnavailable,
+            // Only expose diagnostic text after pairing so unauthenticated /health never leaks local runtime diagnostics (R2-1)
+            reasonUnavailable: authed ? p.reasonUnavailable : undefined,
           })),
           managedCount: authed && manager ? manager.listSnapshots().length : 0,
           pendingApprovalCount: authed && manager ? manager.listPendingApprovals().length : 0,
@@ -403,22 +634,23 @@ export function startLocalActionServer(
       return;
     }
 
-    // All routes below require valid pairing token when authToken is configured
+    // All routes below strictly require valid X-Bridge-Token header + allowed Origin
     if (!authed) {
       res.writeHead(401, headers);
       res.end(
         JSON.stringify({
           ok: false,
           authRequired: true,
-          message: "本机桥接未配对，请输入终端中显示的配对口令。",
+          message: "本机桥接未配对，请在 X-Bridge-Token 请求头中携带配对口令。",
         }),
       );
       return;
     }
 
-    // --- Managed Control Plane Endpoints (127.0.0.1 only) ---
     if (req.method === "GET" && url.pathname === "/managed/providers") {
-      const providers = manager ? manager.getProviders(true) : probeManagedProviders(true);
+      const providers = manager
+        ? await manager.refreshProviders(true)
+        : await probeManagedProvidersAsync(true);
       res.writeHead(200, headers);
       res.end(JSON.stringify({ ok: true, providers }));
       return;
@@ -456,25 +688,27 @@ export function startLocalActionServer(
         "Cache-Control": "no-cache, no-transform",
         Connection: "keep-alive",
       });
-      const sendEvent = (event: string, data: unknown) => {
-        if (res.writableEnded) return;
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      };
-      sendEvent("snapshot", {
+      const getSnapshotPayload = () => ({
         sessions: manager.listSnapshots(),
         pendingApprovals: manager.listPendingApprovals(),
         providers: manager.getProviders(),
       });
+      const sseWriter = createSseClientWriter(res, getSnapshotPayload);
+      sseWriter.sendEvent("snapshot", getSnapshotPayload());
       const unsub = manager.subscribe((ev) => {
-        sendEvent(ev.type, ev.payload);
+        sseWriter.sendEvent(ev.type, ev.payload);
       });
       const heartbeat = setInterval(() => {
-        if (!res.writableEnded) res.write(": ping\n\n");
+        sseWriter.sendHeartbeat();
       }, 15_000);
-      req.on("close", () => {
+      const cleanup = () => {
         clearInterval(heartbeat);
         unsub();
-      });
+        sseWriter.close();
+      };
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
       return;
     }
 
@@ -496,22 +730,33 @@ export function startLocalActionServer(
         res.end(JSON.stringify({ ok: false, message: "请选择 Agent 并输入任务指令。" }));
         return;
       }
+      if (body.permissionMode !== undefined && !isValidPermissionMode(body.permissionMode)) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "无效的执行权限模式。" }));
+        return;
+      }
       try {
         const session = await manager.startSession({
           provider: body.provider,
           cwd: String(body.cwd || process.cwd()).trim(),
           prompt: String(body.prompt).trim(),
-          permissionMode: isValidPermissionMode(body.permissionMode) ? body.permissionMode : "ask",
+          permissionMode: body.permissionMode,
           title: body.title ? String(body.title).trim() : undefined,
         });
         options?.onTriggerSync?.();
         res.writeHead(200, headers);
         res.end(JSON.stringify({ ok: true, session }));
       } catch (err) {
-        res.writeHead(400, headers);
+        options?.onTriggerSync?.();
+        const liveSession =
+          err && typeof err === "object" && "liveSession" in err
+            ? (err as { liveSession?: ManagedSessionSnapshot }).liveSession
+            : undefined;
+        res.writeHead(liveSession ? 202 : 400, headers);
         res.end(
           JSON.stringify({
             ok: false,
+            session: liveSession,
             message: err instanceof Error ? err.message : "启动托管会话失败。",
           }),
         );
@@ -538,20 +783,31 @@ export function startLocalActionServer(
         res.end(JSON.stringify({ ok: false, message: "该会话不支持原地接管，或指令为空。" }));
         return;
       }
+      if (body?.permissionMode !== undefined && !isValidPermissionMode(body.permissionMode)) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "无效的执行权限模式。" }));
+        return;
+      }
       try {
         const session = await manager.adoptSession(
           target.adoptSpec,
           prompt,
-          isValidPermissionMode(body?.permissionMode) ? body.permissionMode : "ask",
+          body?.permissionMode,
         );
         options?.onTriggerSync?.();
         res.writeHead(200, headers);
         res.end(JSON.stringify({ ok: true, session }));
       } catch (err) {
-        res.writeHead(400, headers);
+        options?.onTriggerSync?.();
+        const liveSession =
+          err && typeof err === "object" && "liveSession" in err
+            ? (err as { liveSession?: ManagedSessionSnapshot }).liveSession
+            : undefined;
+        res.writeHead(liveSession ? 202 : 400, headers);
         res.end(
           JSON.stringify({
             ok: false,
+            session: liveSession,
             message: err instanceof Error ? err.message : "接管外部会话失败。",
           }),
         );
@@ -591,15 +847,20 @@ export function startLocalActionServer(
       req.method === "POST" && url.pathname.match(/^\/managed\/sessions\/([^/]+)\/approve$/);
     if (approveMatch && manager) {
       const sid = decodeURIComponent(approveMatch[1]);
-      const body = await readJsonBody<{ approvalId?: string; decisionId?: string }>(req);
+      const body = await readJsonBody<{
+        approvalId?: string;
+        decisionId?: string;
+        inputValue?: unknown;
+      }>(req);
       const approvalId = String(body?.approvalId || "").trim();
       const decisionId = String(body?.decisionId || "").trim();
+      const inputValue = typeof body?.inputValue === "string" ? body.inputValue : undefined;
       if (!approvalId || !decisionId) {
         res.writeHead(400, headers);
         res.end(JSON.stringify({ ok: false, message: "缺少审批参数。" }));
         return;
       }
-      const result = await manager.respondApproval(sid, approvalId, decisionId);
+      const result = await manager.respondApproval(sid, approvalId, decisionId, inputValue);
       options?.onTriggerSync?.();
       res.writeHead(result.ok ? 200 : 400, headers);
       res.end(JSON.stringify(result));
@@ -633,12 +894,11 @@ export function startLocalActionServer(
       const sid = decodeURIComponent(closeMatch[1]);
       const result = await manager.closeSession(sid);
       options?.onTriggerSync?.();
-      res.writeHead(result.ok ? 200 : 404, headers);
-      res.end(JSON.stringify(result));
+      res.writeHead(result.ok ? 200 : result.notFound ? 404 : 400, headers);
+      res.end(JSON.stringify({ ok: result.ok, message: result.message }));
       return;
     }
 
-    // --- Existing Local Jump / Resume Endpoints ---
     const sessionMatch = req.method === "GET" && url.pathname.match(/^\/session\/(.+)$/);
     if (sessionMatch) {
       const sid = decodeURIComponent(sessionMatch[1]);
@@ -655,7 +915,7 @@ export function startLocalActionServer(
           sessionId: t.sessionId,
           appLabel: t.appLabel || t.appName,
           resumeCmd: t.resumeCmd,
-          hasFolder: Boolean(t.cwd && fs.existsSync(t.cwd)),
+          hasFolder: isDesktopOpenSupported() && isExistingDirectory(t.cwd),
         }),
       );
       return;
@@ -685,15 +945,62 @@ export function startLocalActionServer(
 
     res.writeHead(404, headers);
     res.end(JSON.stringify({ ok: false, message: "Not found" }));
+    } catch (err) {
+      // Never let an unexpected async error or client disconnect crash the loopback HTTP bridge (F11)
+      if (!res.writableEnded) {
+        try {
+          if (!res.headersSent) res.writeHead(500, headers);
+          res.end(
+            JSON.stringify({
+              ok: false,
+              message: err instanceof Error ? err.message : "本机控制服务处理异常。",
+            }),
+          );
+        } catch {
+          // ignore broken socket
+        }
+      }
+    }
   });
 
   server.on("error", (err: NodeJS.ErrnoException) => {
+    if (options?.onListenError) {
+      options.onListenError(err);
+      return;
+    }
     if (err.code === "EADDRINUSE") {
-      console.warn(`[kanshan-bridge] local action port ${port} already in use (another bridge instance may be running).`);
+      console.warn(`[kanshan-bridge] local action port ${port} already in use.`);
     }
   });
   server.listen(port, "127.0.0.1", () => {
     console.log(`[kanshan-bridge] local control server listening on http://127.0.0.1:${port}`);
+    options?.onListening?.();
   });
   return server;
+}
+
+export function bindLocalActionServer(
+  port = 47891,
+  options?: Omit<LocalActionServerOptions, "onListening" | "onListenError">,
+): Promise<http.Server> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const srv = startLocalActionServer(port, {
+      ...options,
+      onListening: () => {
+        if (settled) return;
+        settled = true;
+        resolve(srv!);
+      },
+      onListenError: (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      },
+    });
+    if (!srv) {
+      settled = true;
+      reject(new Error("无法创建本机监听服务。"));
+    }
+  });
 }

@@ -1,0 +1,25 @@
+{
+  "schema": "codex-ship-gate-v2",
+  "maxCodexRounds": 2,
+  "codexTimeoutMs": 1800000,
+  "codexIdleWarningMs": 600000,
+  "repos": [
+    {
+      "name": "kanshan-desk",
+      "cwd": ".",
+      "staticChecks": [
+        { "name": "typecheck", "cmd": "npm run typecheck" },
+        { "name": "tests", "cmd": "npm test" },
+        { "name": "build", "cmd": "npm run build" }
+      ],
+      "domainInvariants": [
+        "Drive UI actions, provider availability, adoption, and browser open behavior from runtime capabilities rather than hardcoded kind/name branches.",
+        "Never upload raw local paths, OS usernames, bridge pairing tokens, raw transcripts, or code diffs to the public Cloudflare Worker room; keep private control plane strictly on 127.0.0.1 with X-Bridge-Token + Origin checks.",
+        "Keep packages/bridge runnable directly with Node >= 24 (--experimental-strip-types) and zero extra npm runtime dependencies."
+      ]
+    }
+  ],
+  "smokeChecks": [
+    { "name": "runtime-smoke", "cwd": ".", "cmd": "npm run verify:smoke" }
+  ]
+}

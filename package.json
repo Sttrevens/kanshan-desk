@@ -10,6 +10,7 @@
     "build": "vite build --config web/vite.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --experimental-strip-types --test packages/shared/test/*.test.ts packages/bridge/test/*.test.ts packages/mcp/test/*.test.ts worker/test/*.test.ts",
+    "verify:smoke": "node --experimental-strip-types scripts/verify-smoke.mjs",
     "bridge": "node --experimental-strip-types packages/bridge/src/cli.ts",
     "mcp": "node --experimental-strip-types packages/mcp/src/stdio.ts",
     "worker:dev": "wrangler dev",

@@ -4,9 +4,9 @@
 
 KanShan Desk is a Liu Kanshan edition of a T3 Code-style dual-mode local agent workbench. Manage local Codex (`codex app-server`), Pi (`pi --mode rpc`), Claude Code, and Antigravity CLI (`agy`) sessions directly from your browser with live streaming turns, unified diffs, and interactive approval cards over authenticated `127.0.0.1` loopback, while keeping zero-intrusion passive observation for external terminals, Antigravity Desktop, and Zhihu K-Station.
 
-- 公网 Demo / Live demo: <https://agentpet.4dgames.space>
+- 公网 Demo / Live demo: <https://agentpet.4dgames.space>（[English `?lang=en`](https://agentpet.4dgames.space/?lang=en)，顶栏支持 `中 / EN` 实时切换）
 - 迷你桌宠模式 / Mini pet mode: <https://agentpet.4dgames.space/?mode=pet>
-- 62 秒演示视频 / Demo video (1080p30): [下载观看 MP4 (Release v1.0.0)](https://github.com/Sttrevens/kanshan-desk/releases/download/v1.0.0/kanshan-desk-demo.mp4)
+- 62 秒演示视频 / Demo videos (1080p30): [中文版 MP4](https://github.com/Sttrevens/kanshan-desk/releases/download/v1.0.0/kanshan-desk-demo.mp4) / [English MP4](https://github.com/Sttrevens/kanshan-desk/releases/download/v1.0.0/kanshan-desk-demo-en.mp4)
 - 产品说明计划书 / Product proposal (知乎黑客松 S3 Track 2): [Markdown](docs/PRODUCT_PROPOSAL.md) / [排版 PDF](docs/看山工位_产品说明计划书.pdf)
 
 ![看山工位四套 2.5D 主题展示](docs/assets/hackathon-cover.png)
@@ -108,6 +108,6 @@ Redaction runs locally before upload (tokens, API keys, emails, home paths) and 
 
 ## License & IP
 
-代码以 MIT 协议开源（见 [LICENSE](LICENSE)），Copyright (c) 2026 Tianjiao Wu (Sttrevens)。刘看山形象及相关视觉 IP 归知乎所有，仓库内官方三视图参考与角色渲染仅用于知乎黑客松 S3 非商业参赛提交，不在 MIT 授权范围内。演示视频配乐使用 HoliznaCC0 "Blue Skies"（CC0）。
+代码以 MIT 协议开源（见 [LICENSE](LICENSE)），Copyright (c) 2026 Tianjiao Wu (Sttrevens)。刘看山形象及相关视觉 IP 归知乎所有，仓库内官方三视图参考与角色渲染仅用于知乎黑客松 S3 非商业参赛提交，不在 MIT 授权范围内。演示视频配乐使用 Kevin MacLeod "Easy Lemon"（incompetech.com，CC BY 4.0）。
 
-Code is MIT-licensed. The Liu Kanshan IP belongs to Zhihu; official 3-view references and character renderings in this repo are used solely for the non-commercial Zhihu Hackathon S3 submission. Demo video music: HoliznaCC0 "Blue Skies" (CC0).
+Code is MIT-licensed. The Liu Kanshan IP belongs to Zhihu; official 3-view references and character renderings in this repo are used solely for the non-commercial Zhihu Hackathon S3 submission. Demo video music: "Easy Lemon" by Kevin MacLeod (incompetech.com), licensed under CC BY 4.0.

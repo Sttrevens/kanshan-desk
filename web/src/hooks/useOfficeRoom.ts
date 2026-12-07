@@ -8,6 +8,7 @@ import type {
   ZhihuRescueNote,
 } from "../../../packages/shared/src/index.ts";
 import { BUILTIN_THEMES, computeProgression } from "../../../packages/shared/src/index.ts";
+import { getCopy, type Lang } from "../copy.ts";
 
 export interface RoomApiPayload {
   room: OfficeRoomState;
@@ -67,7 +68,9 @@ function getInitialRoomId(): string {
   return localStorage.getItem(ROOM_STORAGE_KEY) || "public-demo";
 }
 
-export function useOfficeRoom() {
+export function useOfficeRoom(lang: Lang = "zh") {
+  const copyRef = useRef(getCopy(lang));
+  copyRef.current = getCopy(lang);
   const [roomId, setRoomIdState] = useState<string>(getInitialRoomId);
   const [clientSecret, setClientSecretState] = useState<string>(
     () => localStorage.getItem(SECRET_STORAGE_KEY) || "",
@@ -137,7 +140,7 @@ export function useOfficeRoom() {
         setHotList((prev) => ({
           ...prev,
           degraded: true,
-          notice: "拉取热榜超时，稍后可点刷新热榜重试。",
+          notice: copyRef.current.noticeHotTimeout,
         }));
       } finally {
         setLoadingHot(false);
@@ -179,7 +182,7 @@ export function useOfficeRoom() {
           setPersonalFeed((prev) => ({
             ...prev,
             loading: false,
-            notice: data?.notice || "知乎登录已过期，请重新登录。",
+            notice: data?.notice || copyRef.current.noticeOauthExpired,
           }));
           return;
         }
@@ -193,7 +196,7 @@ export function useOfficeRoom() {
         setPersonalFeed((prev) => ({
           ...prev,
           loading: false,
-          notice: "拉取个人知乎频道超时，稍后重试。",
+          notice: copyRef.current.noticePersonalTimeout,
         }));
       }
     },
@@ -213,7 +216,7 @@ export function useOfficeRoom() {
     const u = new URL(window.location.href);
     u.searchParams.delete("room");
     window.history.replaceState({}, "", u.toString());
-    setNotice("已退出知乎账号，已切回演示工位。");
+    setNotice(copyRef.current.noticeLoggedOut);
   }, []);
 
   useEffect(() => {
@@ -224,13 +227,13 @@ export function useOfficeRoom() {
       if (oauthResult === "ok") {
         const syncedRoom = params.get("room");
         if (syncedRoom) localStorage.setItem(ROOM_STORAGE_KEY, syncedRoom);
-        setNotice("知乎账号已登录，已切换到你的个人专属工位。");
+        setNotice(copyRef.current.noticeLoggedIn);
       } else {
         const reason = params.get("reason") || "";
         setNotice(
           reason === "invalid_state"
-            ? "知乎授权校验未通过，请重新点击知乎登录。"
-            : "知乎登录未完成，请稍后重试。",
+            ? copyRef.current.noticeOauthBadState
+            : copyRef.current.noticeOauthFailed,
         );
       }
       const nextUrl = new URL(window.location.href);
@@ -336,10 +339,10 @@ export function useOfficeRoom() {
           applyPayload(data);
           return data;
         }
-        setNotice(data.error || "知乎查询失败，请稍后重试。");
+        setNotice(data.error || copyRef.current.noticeZhihuAskFail);
         return null;
       } catch {
-        setNotice("网络连接失败，请检查服务是否在线。");
+        setNotice(copyRef.current.noticeNetworkFail);
         return null;
       } finally {
         setBusyAction(false);
@@ -360,6 +363,8 @@ export function useOfficeRoom() {
         const data = (await resp.json()) as RoomApiPayload & { error?: string };
         if (resp.ok) applyPayload(data);
         else if (data.error) setNotice(data.error);
+      } catch {
+        setNotice(copyRef.current.noticeNetworkFail);
       } finally {
         setBusyAction(false);
       }
@@ -380,10 +385,14 @@ export function useOfficeRoom() {
         const data = (await resp.json()) as RoomApiPayload & { error?: string; theme?: ThemePack };
         if (resp.ok) {
           applyPayload(data);
-          if (data.theme) setNotice(`已切换至「${data.theme.name}」`);
+          if (data.theme) {
+            setNotice(
+              `${copyRef.current.noticeThemeSwitchedPrefix}${data.theme.name}${copyRef.current.noticeThemeSwitchedSuffix}`,
+            );
+          }
           return true;
         }
-        setNotice(data.error || "主题包格式有误。");
+        setNotice(data.error || copyRef.current.noticeThemeInvalid);
         return false;
       } finally {
         setBusyAction(false);

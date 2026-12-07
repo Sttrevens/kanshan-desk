@@ -11,9 +11,16 @@ export interface ProviderDescriptor {
   binary: string;
   available: boolean;
   binaryPath?: string;
+  /** Resolved symlink target recorded at probe time so version-manager symlink swaps invalidate stale capabilities (F6). */
+  binaryRealPath?: string;
   supportsApprovals: boolean;
+  supportedPermissionModes: ManagedPermissionMode[];
   supportsResume: boolean;
   supportsDiff: boolean;
+  /** Optional capability flag for CLIs whose `--mode` option may be absent on older builds (F8). */
+  supportsMode?: boolean;
+  /** Optional capability flag for Claude CLIs supporting `--include-partial-messages` (F8). */
+  supportsPartialMessages?: boolean;
   reasonUnavailable?: string;
 }
 
@@ -38,11 +45,15 @@ export interface PendingApproval {
   id: string;
   sessionId: string;
   provider: ManagedProviderId;
-  kind: "command" | "file_change" | "tool" | "question";
+  kind: "command" | "file_change" | "tool" | "question" | "input";
   title: string;
   detail: string;
   command?: string;
   cwd?: string;
+  inputPlaceholder?: string;
+  inputMultiline?: boolean;
+  inputSecret?: boolean;
+  defaultValue?: string;
   createdAt: number;
   options: ApprovalDecisionOption[];
 }
@@ -50,6 +61,7 @@ export interface PendingApproval {
 export interface ManagedSessionSnapshot {
   sessionId: string;
   externalId?: string;
+  adoptedFromExternalId?: string;
   provider: ManagedProviderId;
   title: string;
   cwd: string;
@@ -97,6 +109,12 @@ export interface ManagedSessionDriver {
   readonly snapshot: ManagedSessionSnapshot;
   sendMessage(text: string): Promise<void>;
   interrupt(): Promise<void>;
-  respondApproval(approvalId: string, decisionId: string): Promise<{ ok: boolean; message: string }>;
-  close(): Promise<void>;
+  respondApproval(
+    approvalId: string,
+    decisionId: string,
+    inputValue?: string,
+  ): Promise<{ ok: boolean; message: string }>;
+  close(options?: { force?: boolean }): Promise<void>;
+  /** True when the provider created a live thread/session whose initial or active turn may still be running without a confirmed turnId (F4). */
+  hasLiveUnconfirmedTurn?(): boolean;
 }

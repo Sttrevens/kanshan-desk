@@ -15,6 +15,15 @@ import {
   type ZhihuRescueNote,
 } from "../../packages/shared/src/index.ts";
 
+async function sha256Hex24(input: string): Promise<string> {
+  const bytes = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+    .slice(0, 24);
+}
+
 function createSeedState(roomId: string): OfficeRoomState {
   const now = Date.now();
   const sessions: KanshanSession[] = [
@@ -306,11 +315,13 @@ export class OfficeRoom {
         return json({ error: "sessions 必须是数组。" }, 400);
       }
 
-      // Preserve non-demo manual zhihu-task sessions while replacing bridge-observed sessions
-      const preservedTasks = this.room!.sessions.filter(
-        (s) => s.source === "zhihu-task" && !s.isDemo,
+      const rawSlice = body.sessions.slice(0, 8);
+      const legacyHashes = rawSlice.map((s) =>
+        typeof s.legacySessionIdHash === "string" && /^[0-9a-f]{16,64}$/.test(s.legacySessionIdHash)
+          ? s.legacySessionIdHash
+          : undefined,
       );
-      const sanitizedIncoming: KanshanSession[] = body.sessions.slice(0, 8).map((s, idx) => ({
+      const sanitizedIncoming: KanshanSession[] = rawSlice.map((s, idx) => ({
         sessionId: redactText(s.sessionId, 64),
         source: s.source,
         sessionTitle: redactText(s.sessionTitle || "本地会话", 44),
@@ -379,15 +390,63 @@ export class OfficeRoom {
         isDemo: false,
       }));
 
-      // Preserve existing rescue notes & coffee boosts if session IDs match
+      // Precompute legacy-ID SHA-256 digests BEFORE capturing preservedTasks/prevMap and mutating this.room!.sessions
+      // so concurrent requests during `await crypto.subtle.digest` (e.g. creating a manual zhihu-task or attaching a rescue note)
+      // are never overwritten by a stale pre-await snapshot (F3/F5)
+      const hashBySessionId = new Map<string, string>();
+      if (legacyHashes.some(Boolean)) {
+        for (let pass = 0; pass < 2; pass++) {
+          const pendingIds = this.room!.sessions
+            .map((s) => s.sessionId)
+            .filter((sid) => !hashBySessionId.has(sid));
+          if (pendingIds.length === 0) break;
+          for (const sid of pendingIds) {
+            hashBySessionId.set(sid, await sha256Hex24(sid));
+          }
+        }
+      }
+
+      // Synchronous read-merge-assign (ZERO awaits below until this.save()) so concurrent manual tasks & rescue notes survive intact (F3)
+      const preservedTasks = this.room!.sessions.filter(
+        (s) => s.source === "zhihu-task" && !s.isDemo,
+      );
       const prevMap = new Map(this.room!.sessions.map((s) => [s.sessionId, s]));
-      for (const inc of sanitizedIncoming) {
+      const claimedPrevIds = new Set<string>();
+      const unmatchedIndexes: number[] = [];
+      for (let i = 0; i < sanitizedIncoming.length; i++) {
+        const inc = sanitizedIncoming[i];
         const prev = prevMap.get(inc.sessionId);
         if (prev) {
+          claimedPrevIds.add(prev.sessionId);
           inc.rescueNote = prev.rescueNote;
           inc.coffeeBoostUntil = prev.coffeeBoostUntil;
           inc.lastPokeAt = prev.lastPokeAt;
           inc.rescuedErrors = Math.max(inc.rescuedErrors, prev.rescuedErrors);
+        } else if (legacyHashes[i]) {
+          unmatchedIndexes.push(i);
+        }
+      }
+      if (unmatchedIndexes.length > 0 && this.room!.sessions.length > 0) {
+        const prevByLegacyHash = new Map<string, KanshanSession>();
+        for (const prev of this.room!.sessions) {
+          if (claimedPrevIds.has(prev.sessionId)) continue;
+          const h = hashBySessionId.get(prev.sessionId);
+          if (h && !prevByLegacyHash.has(h)) {
+            prevByLegacyHash.set(h, prev);
+          }
+        }
+        for (const idx of unmatchedIndexes) {
+          const hash = legacyHashes[idx];
+          if (!hash) continue;
+          const prev = prevByLegacyHash.get(hash);
+          if (prev && !claimedPrevIds.has(prev.sessionId)) {
+            claimedPrevIds.add(prev.sessionId);
+            const inc = sanitizedIncoming[idx];
+            inc.rescueNote = prev.rescueNote;
+            inc.coffeeBoostUntil = prev.coffeeBoostUntil;
+            inc.lastPokeAt = prev.lastPokeAt;
+            inc.rescuedErrors = Math.max(inc.rescuedErrors, prev.rescuedErrors);
+          }
         }
       }
 

@@ -1,12 +1,48 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ManagedPermissionMode,
   ManagedProviderId,
   SessionLifecycleState,
 } from "../../../packages/shared/src/index.ts";
+import { getCopy, type Lang } from "../copy.ts";
 
-export const LOCAL_BRIDGE_URL = "http://127.0.0.1:47891";
+export const DEFAULT_BRIDGE_PORT = 47891;
 const TOKEN_STORAGE_KEY = "kanshan_bridge_token";
+const PORT_STORAGE_KEY = "kanshan_bridge_port";
+export const BRIDGE_TOKEN_RE = /^[a-zA-Z0-9_-]{16,128}$/;
+
+export function isValidBridgeToken(value: string | undefined | null): value is string {
+  return typeof value === "string" && BRIDGE_TOKEN_RE.test(value.trim());
+}
+
+export function normalizeBridgePort(raw: unknown): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1024 && n <= 65535 ? n : DEFAULT_BRIDGE_PORT;
+}
+
+/**
+ * Enforces strict loopback-only non-redirecting fetch semantics for all private bridge calls (F1).
+ * Never follows HTTP 3xx redirects off 127.0.0.1 with `X-Bridge-Token` or private request bodies.
+ */
+export function buildLoopbackFetchInit(init?: RequestInit): RequestInit {
+  return {
+    ...init,
+    redirect: "error",
+    credentials: "omit",
+  };
+}
+
+export function loopbackFetch(
+  url: string,
+  init?: RequestInit,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1") {
+    return Promise.reject(new Error("Blocked non-loopback bridge request"));
+  }
+  return fetchImpl(parsed.toString(), buildLoopbackFetchInit(init));
+}
 
 export interface LocalBridgeTarget {
   sessionId: string;
@@ -23,6 +59,61 @@ export interface LocalBridgeTarget {
   isManaged?: boolean;
 }
 
+export function computeLocalTargetActions(target?: LocalBridgeTarget): {
+  canSessionUrl: boolean;
+  canFocus: boolean;
+  canFolder: boolean;
+  canResume: boolean;
+  canCopyResume: boolean;
+} {
+  return {
+    canSessionUrl: Boolean(target?.canOpenSessionUrl),
+    canFocus: Boolean(target?.canFocusApp),
+    canFolder: Boolean(target?.canOpenFolder),
+    canResume: Boolean(target?.canResumeTerminal),
+    // Copy resume command depends strictly on hasResumeCmd so Linux/Windows keep the copy fallback without macOS Terminal launch (F9)
+    canCopyResume: Boolean(target?.hasResumeCmd),
+  };
+}
+
+/**
+ * Decides the return value and local cache commit for a managed start/adopt/send POST (F7).
+ * Separates pairing identity (`authEpoch`) from transient `/health` blips (`privateEpoch`) so a successful
+ * start or adoption on the same pairing is never reported as failed (which would invite duplicate retries),
+ * while cross-pairing responses still fail closed without polluting the new pairing's state.
+ */
+/** Safe own-property lookup preventing prototype keys (`toString`, `constructor`, etc.) in public sessionIds from crashing renderers (F1). */
+export function ownGet<T>(
+  record: Record<string, T> | undefined,
+  key: string | null | undefined,
+): T | undefined {
+  if (!record || !key) return undefined;
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+export function resolveMutationOutcome<T>(params: {
+  dataOk: boolean;
+  session?: T;
+  message?: string;
+  reqAuthEpoch: number;
+  currentAuthEpoch: number;
+  hasValidToken: boolean;
+  canCommitPrivate: boolean;
+}): { ok: boolean; session?: T; message?: string; shouldCommit: boolean } {
+  const samePairing = params.reqAuthEpoch === params.currentAuthEpoch && params.hasValidToken;
+  if (!samePairing) {
+    return { ok: false, session: undefined, message: params.message, shouldCommit: false };
+  }
+  return {
+    ok: params.dataOk,
+    // Even on an ambiguous initial-turn timeout (dataOk=false), if the bridge retained a live running session
+    // and returned `session`, expose and commit it so the UI opens the live drawer instead of inviting duplicate retries (F4)
+    session: params.session,
+    message: params.message,
+    shouldCommit: Boolean(params.session && params.canCommitPrivate),
+  };
+}
+
 export interface LocalProviderInfo {
   id: ManagedProviderId;
   label: string;
@@ -30,6 +121,7 @@ export interface LocalProviderInfo {
   binary: string;
   available: boolean;
   supportsApprovals: boolean;
+  supportedPermissionModes: ManagedPermissionMode[];
   supportsResume: boolean;
   supportsDiff: boolean;
   reasonUnavailable?: string;
@@ -56,11 +148,15 @@ export interface PendingApproval {
   id: string;
   sessionId: string;
   provider: ManagedProviderId;
-  kind: "command" | "file_change" | "tool" | "question";
+  kind: "command" | "file_change" | "tool" | "question" | "input";
   title: string;
   detail: string;
   command?: string;
   cwd?: string;
+  inputPlaceholder?: string;
+  inputMultiline?: boolean;
+  inputSecret?: boolean;
+  defaultValue?: string;
   createdAt: number;
   options: ApprovalDecisionOption[];
 }
@@ -68,6 +164,7 @@ export interface PendingApproval {
 export interface ManagedSessionSnapshot {
   sessionId: string;
   externalId?: string;
+  adoptedFromExternalId?: string;
   provider: ManagedProviderId;
   title: string;
   cwd: string;
@@ -99,13 +196,18 @@ export interface LocalBridgeState {
   authRequired: boolean;
   authenticated: boolean;
   controlCapable: boolean;
+  startBusy: boolean;
+  bridgePort: number;
+  bridgeUrl: string;
   bridgeToken: string;
   providers: LocalProviderInfo[];
   workspaces: WorkspaceOption[];
   localTargets: Record<string, LocalBridgeTarget>;
   managedSessions: Record<string, ManagedSessionSnapshot>;
   pendingApprovals: PendingApproval[];
-  saveToken: (token: string) => void;
+  ensureLocalToken: () => string;
+  saveToken: (token: string) => boolean;
+  savePort: (port: number) => void;
   clearToken: () => void;
   markOffline: () => void;
   refreshWorkspaces: () => Promise<void>;
@@ -134,96 +236,397 @@ export interface LocalBridgeState {
     sessionId: string,
     approvalId: string,
     decisionId: string,
+    inputValue?: string,
   ) => Promise<{ ok: boolean; message: string }>;
   interruptManagedSession: (sessionId: string) => Promise<{ ok: boolean; message?: string }>;
-  closeManagedSession: (sessionId: string) => Promise<{ ok: boolean }>;
+  closeManagedSession: (sessionId: string) => Promise<{ ok: boolean; message?: string }>;
 }
 
-function readInitialToken(): string {
-  if (typeof window === "undefined") return "";
-  try {
-    const hash = window.location.hash || "";
-    const match = hash.match(/bridgeToken=([^&]+)/);
-    if (match && match[1]) {
-      const decoded = decodeURIComponent(match[1]).trim();
-      if (decoded) {
-        window.localStorage.setItem(TOKEN_STORAGE_KEY, decoded);
-        // Strip sensitive pairing token from address bar immediately
-        const cleanUrl = `${window.location.pathname}${window.location.search}`;
-        window.history.replaceState({}, "", cleanUrl);
-        return decoded;
+function generateBrowserToken(): string {
+  const bytes = new Uint8Array(18);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function mergeManagedSnapshot(
+  prev: Record<string, ManagedSessionSnapshot>,
+  incoming: ManagedSessionSnapshot,
+  removedIds: Set<string>,
+  options: { allowInsert?: boolean } = {},
+): Record<string, ManagedSessionSnapshot> {
+  // Never reinsert a session already removed by SSE/close, and never let an HTTP mutation response
+  // overwrite an existing SSE snapshot of the same or newer millisecond timestamp (F4)
+  if (removedIds.has(incoming.sessionId)) return prev;
+  const existing = ownGet(prev, incoming.sessionId);
+  if (!existing && options.allowInsert === false) return prev;
+  if (existing && existing.updatedAt >= incoming.updatedAt) return prev;
+  return { ...prev, [incoming.sessionId]: incoming };
+}
+
+export function pickLatestRescueNote<T extends { createdAt: number }>(
+  roomNote: T | undefined,
+  localNote: T | undefined,
+): T | undefined {
+  // Prefer whichever rescue note has the newer timestamp so delayed room polls never revert a newer rescue (F15)
+  if (!roomNote) return localNote;
+  if (!localNote) return roomNote;
+  return localNote.createdAt >= roomNote.createdAt ? localNote : roomNote;
+}
+
+export function reconcileNewTaskSelection(
+  currentProvider: ManagedProviderId | null,
+  currentMode: ManagedPermissionMode,
+  providers: LocalProviderInfo[],
+): {
+  provider: ManagedProviderId | null;
+  permissionMode: ManagedPermissionMode;
+  selectedProvider: LocalProviderInfo | undefined;
+  selectedAvailable: boolean;
+  selectedModeSupported: boolean;
+  supportedModes: ManagedPermissionMode[];
+} {
+  // Only auto-pick an available provider once when nothing is selected yet;
+  // never silently swap an already-shown provider or auto-widen a selected permission mode on refresh (F5)
+  let provider = currentProvider;
+  let permissionMode = currentMode;
+  if (provider === null) {
+    const firstAvail = providers.find((p) => p.available);
+    if (firstAvail) {
+      provider = firstAvail.id;
+      if (firstAvail.supportedPermissionModes.length > 0) {
+        permissionMode = firstAvail.supportedPermissionModes[0];
       }
     }
-    return window.localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+  }
+  const selectedProvider = providers.find((p) => p.id === provider);
+  const selectedAvailable = Boolean(selectedProvider?.available);
+  const supportedModes: ManagedPermissionMode[] =
+    selectedProvider?.supportedPermissionModes && selectedProvider.supportedPermissionModes.length > 0
+      ? selectedProvider.supportedPermissionModes
+      : ["read-only"];
+  const selectedModeSupported = supportedModes.includes(permissionMode);
+  return {
+    provider,
+    permissionMode,
+    selectedProvider,
+    selectedAvailable,
+    selectedModeSupported,
+    supportedModes,
+  };
+}
+
+export function selectProviderInForm(
+  currentProvider: ManagedProviderId | null,
+  currentMode: ManagedPermissionMode,
+  target: LocalProviderInfo,
+): { provider: ManagedProviderId; permissionMode: ManagedPermissionMode } {
+  // Clicking the already-selected provider is a no-op so explicit mode choices (e.g. read-only) never reset (R2-3)
+  if (currentProvider === target.id) {
+    return { provider: target.id, permissionMode: currentMode };
+  }
+  if (target.supportedPermissionModes.includes(currentMode)) {
+    return { provider: target.id, permissionMode: currentMode };
+  }
+  const fallback = target.supportedPermissionModes.includes("read-only")
+    ? "read-only"
+    : target.supportedPermissionModes[0] ?? "read-only";
+  return { provider: target.id, permissionMode: fallback };
+}
+
+export function resolveAdoptPermissionMode(
+  savedMode: ManagedPermissionMode | undefined,
+  supportedModes: ManagedPermissionMode[],
+): { mode: ManagedPermissionMode; supported: boolean } {
+  // Preserve explicit per-session adoption permission across desk switches and capability refreshes; never auto-widen (F4)
+  if (savedMode) {
+    return {
+      mode: savedMode,
+      supported: supportedModes.length === 0 || supportedModes.includes(savedMode),
+    };
+  }
+  const initial = supportedModes[0] ?? "read-only";
+  return { mode: initial, supported: true };
+}
+
+export function resolvePairConfigFromInputs(
+  rawHash: string,
+  storedToken: string | null,
+  storedPort: string | null,
+): {
+  token: string;
+  port: number;
+  changedHash: boolean;
+  shouldPersistToken: boolean;
+  shouldPersistPort: boolean;
+} {
+  const params = new URLSearchParams(rawHash.replace(/^#/, ""));
+  const hashToken = params.get("bridgeToken")?.trim() || "";
+  const hashPort = params.get("bridgePort")?.trim() || "";
+  let changedHash = false;
+  let shouldPersistToken = false;
+  let shouldPersistPort = false;
+
+  let token = "";
+  let acceptedHashToken = false;
+  if (hashToken) {
+    changedHash = true;
+    if (isValidBridgeToken(hashToken)) {
+      token = hashToken;
+      acceptedHashToken = true;
+      shouldPersistToken = true;
+    }
+  }
+  if (!token) {
+    const cleanStored = storedToken || "";
+    token = isValidBridgeToken(cleanStored) ? cleanStored.trim() : "";
+  }
+
+  let port = normalizeBridgePort(storedPort);
+  if (hashPort) {
+    changedHash = true;
+    // Never redirect an existing stored pairing token to a different loopback port without a valid new bridgeToken (F3)
+    const candidatePort = normalizeBridgePort(hashPort);
+    if (acceptedHashToken || !token || candidatePort === port) {
+      port = candidatePort;
+      shouldPersistPort = true;
+    }
+  } else if (acceptedHashToken) {
+    // Pairing link without bridgePort explicitly targets the default bridge port, clearing stale custom ports
+    port = DEFAULT_BRIDGE_PORT;
+    shouldPersistPort = true;
+  }
+
+  return { token, port, changedHash, shouldPersistToken, shouldPersistPort };
+}
+
+function readInitialPairConfig(): { token: string; port: number } {
+  if (typeof window === "undefined") {
+    return { token: "", port: DEFAULT_BRIDGE_PORT };
+  }
+  try {
+    const resolved = resolvePairConfigFromInputs(
+      window.location.hash,
+      window.localStorage.getItem(TOKEN_STORAGE_KEY),
+      window.localStorage.getItem(PORT_STORAGE_KEY),
+    );
+    if (resolved.shouldPersistToken) {
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, resolved.token);
+    }
+    if (resolved.shouldPersistPort) {
+      window.localStorage.setItem(PORT_STORAGE_KEY, String(resolved.port));
+    }
+    if (resolved.changedHash) {
+      const cleanUrl = `${window.location.pathname}${window.location.search}`;
+      window.history.replaceState({}, "", cleanUrl);
+    }
+    return { token: resolved.token, port: resolved.port };
   } catch {
-    return "";
+    return { token: "", port: DEFAULT_BRIDGE_PORT };
   }
 }
 
-export function useLocalBridge(): LocalBridgeState {
-  const [bridgeToken, setBridgeToken] = useState<string>(readInitialToken);
+export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
+  const copyRef = useRef(getCopy(lang));
+  copyRef.current = getCopy(lang);
+  const initialRef = useRef<{ token: string; port: number } | null>(null);
+  if (!initialRef.current) initialRef.current = readInitialPairConfig();
+
+  const [bridgeToken, setBridgeToken] = useState<string>(initialRef.current.token);
+  const [bridgePort, setBridgePort] = useState<number>(initialRef.current.port);
   const [localOnline, setLocalOnline] = useState(false);
-  const [authRequired, setAuthRequired] = useState(false);
+  const [authRequired, setAuthRequired] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [controlCapable, setControlCapable] = useState(false);
+  const [startBusy, setStartBusy] = useState(false);
+  const startBusyRef = useRef(false);
   const [providers, setProviders] = useState<LocalProviderInfo[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [localTargets, setLocalTargets] = useState<Record<string, LocalBridgeTarget>>({});
   const [managedSessions, setManagedSessions] = useState<Record<string, ManagedSessionSnapshot>>({});
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  const pendingApprovals = useMemo<PendingApproval[]>(() => {
+    const list: PendingApproval[] = [];
+    for (const s of Object.values(managedSessions)) {
+      for (const ap of s.pendingApprovals ?? []) list.push(ap);
+    }
+    list.sort((a, b) => a.createdAt - b.createdAt);
+    return list;
+  }, [managedSessions]);
 
+  const bridgeUrl = `http://127.0.0.1:${bridgePort}`;
   const tokenRef = useRef(bridgeToken);
   tokenRef.current = bridgeToken;
+  const urlRef = useRef(bridgeUrl);
+  urlRef.current = bridgeUrl;
+  const authedRef = useRef(authenticated);
+  authedRef.current = authenticated;
+  // Separate monotonic epochs: authEpoch guards /health across token/port changes;
+  // privateEpoch also advances whenever /health loses auth or SSE tears down so late HTTP/SSE frames never restore private state (F10).
+  const authEpochRef = useRef(0);
+  const privateEpochRef = useRef(0);
+  const removedSessionIdsRef = useRef<Set<string>>(new Set());
+  const canCommitForEpoch = useCallback((reqPrivateEpoch: number): boolean => {
+    return (
+      reqPrivateEpoch === privateEpochRef.current &&
+      authedRef.current &&
+      isValidBridgeToken(tokenRef.current)
+    );
+  }, []);
 
   const buildHeaders = useCallback((json = false): Record<string, string> => {
     const h: Record<string, string> = {};
     if (json) h["Content-Type"] = "application/json";
-    if (tokenRef.current) h["X-Bridge-Token"] = tokenRef.current;
+    if (isValidBridgeToken(tokenRef.current)) h["X-Bridge-Token"] = tokenRef.current.trim();
     return h;
   }, []);
 
-  const saveToken = useCallback((raw: string) => {
+  const saveToken = useCallback((raw: string): boolean => {
     const trimmed = raw.trim();
+    if (!trimmed) {
+      authEpochRef.current += 1;
+      privateEpochRef.current += 1;
+      authedRef.current = false;
+      startBusyRef.current = false;
+      setStartBusy(false);
+      tokenRef.current = "";
+      setBridgeToken("");
+      setAuthenticated(false);
+      removedSessionIdsRef.current.clear();
+      setManagedSessions({});
+      setWorkspaces([]);
+      setLocalTargets({});
+      try {
+        window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      return true;
+    }
+    if (!isValidBridgeToken(trimmed)) {
+      return false;
+    }
+    if (trimmed !== tokenRef.current) {
+      authEpochRef.current += 1;
+      privateEpochRef.current += 1;
+      authedRef.current = false;
+      startBusyRef.current = false;
+      setStartBusy(false);
+      removedSessionIdsRef.current.clear();
+      // Immediately clear previous pairing auth/targets on token-only change while re-verifying (R2-6)
+      setAuthenticated(false);
+      setLocalTargets({});
+      setManagedSessions({});
+      setWorkspaces([]);
+    }
+    tokenRef.current = trimmed;
     setBridgeToken(trimmed);
     try {
-      if (trimmed) window.localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
-      else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+      window.localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
     } catch {
-      // ignore storage errors
+      // ignore
+    }
+    return true;
+  }, []);
+
+  const savePort = useCallback((rawPort: number) => {
+    const valid = normalizeBridgePort(rawPort);
+    authEpochRef.current += 1;
+    privateEpochRef.current += 1;
+    authedRef.current = false;
+    startBusyRef.current = false;
+    setStartBusy(false);
+    urlRef.current = `http://127.0.0.1:${valid}`;
+    setBridgePort(valid);
+    setAuthenticated(false);
+    removedSessionIdsRef.current.clear();
+    setManagedSessions({});
+    setWorkspaces([]);
+    setLocalTargets({});
+    try {
+      window.localStorage.setItem(PORT_STORAGE_KEY, String(valid));
+    } catch {
+      // ignore
     }
   }, []);
 
-  const clearToken = useCallback(() => saveToken(""), [saveToken]);
+  const clearToken = useCallback(() => {
+    saveToken("");
+  }, [saveToken]);
+
+  // Consume replacement pairing URL fragments even when navigated in-place in an already-mounted tab (F9)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onHashChange = () => {
+      try {
+        const resolved = resolvePairConfigFromInputs(
+          window.location.hash,
+          tokenRef.current,
+          String(bridgePort),
+        );
+        if (!resolved.changedHash) return;
+        if (resolved.shouldPersistToken && resolved.token !== tokenRef.current) {
+          saveToken(resolved.token);
+        }
+        if (resolved.shouldPersistPort && resolved.port !== bridgePort) {
+          savePort(resolved.port);
+        }
+        const cleanUrl = `${window.location.pathname}${window.location.search}`;
+        window.history.replaceState({}, "", cleanUrl);
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [bridgePort, saveToken, savePort]);
+
+  const ensureLocalToken = useCallback(() => {
+    if (isValidBridgeToken(tokenRef.current)) return tokenRef.current.trim();
+    const generated = generateBrowserToken();
+    saveToken(generated);
+    return generated;
+  }, [saveToken]);
 
   const refreshWorkspaces = useCallback(async () => {
+    const reqEpoch = privateEpochRef.current;
     try {
-      const resp = await fetch(`${LOCAL_BRIDGE_URL}/managed/workspaces`, {
+      const resp = await loopbackFetch(`${urlRef.current}/managed/workspaces`, {
         headers: buildHeaders(),
       });
-      if (!resp.ok) return;
+      if (!resp.ok || !canCommitForEpoch(reqEpoch)) return;
       const data = (await resp.json()) as { ok?: boolean; workspaces?: WorkspaceOption[] };
-      if (data.ok && Array.isArray(data.workspaces)) {
+      if (data.ok && Array.isArray(data.workspaces) && canCommitForEpoch(reqEpoch)) {
         setWorkspaces(data.workspaces);
       }
     } catch {
       // ignore
     }
-  }, [buildHeaders]);
+  }, [buildHeaders, canCommitForEpoch]);
 
-  // 1. Periodic health probe (discovers local bridge + auth state + passive jump targets)
+  // 1. Periodic /health probe (2s while waiting to pair, 5s once paired)
   useEffect(() => {
     let active = true;
     const probe = async () => {
+      const reqEpoch = authEpochRef.current;
       try {
         const controller = new AbortController();
         const t = window.setTimeout(() => controller.abort(), 4000);
-        const resp = await fetch(`${LOCAL_BRIDGE_URL}/health`, {
+        const resp = await loopbackFetch(`${urlRef.current}/health`, {
           signal: controller.signal,
           headers: buildHeaders(),
         });
         window.clearTimeout(t);
-        if (!resp.ok || !active) {
-          if (active) setLocalOnline(false);
+        if (!active || reqEpoch !== authEpochRef.current) return;
+        if (!resp.ok) {
+          if (authedRef.current) {
+            privateEpochRef.current += 1;
+            authedRef.current = false;
+            setAuthenticated(false);
+          }
+          setLocalOnline(false);
           return;
         }
         const data = (await resp.json()) as {
@@ -234,106 +637,166 @@ export function useLocalBridge(): LocalBridgeState {
           providers?: LocalProviderInfo[];
           targets?: LocalBridgeTarget[];
         };
-        if (data.ok && active) {
+        if (!active || reqEpoch !== authEpochRef.current) return;
+        if (data.ok) {
+          const nextAuthed = Boolean(data.authenticated);
+          if (authedRef.current && !nextAuthed) {
+            privateEpochRef.current += 1;
+          }
+          authedRef.current = nextAuthed;
           setLocalOnline(true);
           setAuthRequired(Boolean(data.authRequired));
-          setAuthenticated(data.authRequired ? Boolean(data.authenticated) : true);
+          setAuthenticated(nextAuthed);
           setControlCapable(Boolean(data.controlCapable));
           if (Array.isArray(data.providers)) setProviders(data.providers);
           const map: Record<string, LocalBridgeTarget> = {};
           for (const item of data.targets ?? []) map[item.sessionId] = item;
           setLocalTargets(map);
-        } else if (active) {
+        } else {
+          if (authedRef.current) {
+            privateEpochRef.current += 1;
+            authedRef.current = false;
+            setAuthenticated(false);
+          }
           setLocalOnline(false);
         }
       } catch {
-        if (active) {
+        if (active && reqEpoch === authEpochRef.current) {
+          if (authedRef.current) {
+            privateEpochRef.current += 1;
+            authedRef.current = false;
+          }
           setLocalOnline(false);
           setAuthenticated(false);
         }
       }
     };
     probe();
-    const iv = window.setInterval(probe, 5000);
+    const pollMs = authenticated ? 5000 : 2000;
+    const iv = window.setInterval(probe, pollMs);
     return () => {
       active = false;
       window.clearInterval(iv);
     };
-  }, [bridgeToken, buildHeaders]);
+  }, [bridgeToken, bridgePort, authenticated, buildHeaders]);
 
-  // 2. Real-time SSE stream for managed sessions & interactive approvals (127.0.0.1 only)
+  // 2. Real-time SSE stream over fetch() with strict X-Bridge-Token HTTP header (zero query-string credentials)
   useEffect(() => {
-    if (!localOnline || !authenticated || !controlCapable) {
+    if (!localOnline || !authenticated || !controlCapable || !isValidBridgeToken(bridgeToken)) {
+      privateEpochRef.current += 1;
+      removedSessionIdsRef.current.clear();
       setManagedSessions({});
-      setPendingApprovals([]);
       return;
     }
 
+    const streamEpoch = privateEpochRef.current;
     refreshWorkspaces();
 
-    const url = bridgeToken
-      ? `${LOCAL_BRIDGE_URL}/managed/events?token=${encodeURIComponent(bridgeToken)}`
-      : `${LOCAL_BRIDGE_URL}/managed/events`;
-    const es = new EventSource(url);
+    const controller = new AbortController();
+    let cancelled = false;
+    let reconnectTimer: number | null = null;
 
-    const recomputeApprovals = (map: Record<string, ManagedSessionSnapshot>) => {
-      const list: PendingApproval[] = [];
-      for (const s of Object.values(map)) {
-        for (const ap of s.pendingApprovals ?? []) list.push(ap);
+    const dispatchSse = (eventName: string, rawData: string) => {
+      if (cancelled || !canCommitForEpoch(streamEpoch)) return;
+      try {
+        const parsed = JSON.parse(rawData);
+        if (eventName === "snapshot") {
+          const data = parsed as {
+            sessions?: ManagedSessionSnapshot[];
+            providers?: LocalProviderInfo[];
+            removedSessionIds?: string[];
+          };
+          // Record any removals that happened while SSE was backpressured so a delayed Start response cannot reinsert them (R2-4)
+          for (const remId of data.removedSessionIds ?? []) {
+            if (typeof remId === "string" && remId) removedSessionIdsRef.current.add(remId);
+          }
+          const map: Record<string, ManagedSessionSnapshot> = {};
+          for (const s of data.sessions ?? []) {
+            map[s.sessionId] = s;
+            removedSessionIdsRef.current.delete(s.sessionId);
+          }
+          setManagedSessions((prev) => {
+            for (const oldId of Object.keys(prev)) {
+              if (!ownGet(map, oldId)) removedSessionIdsRef.current.add(oldId);
+            }
+            return map;
+          });
+          if (Array.isArray(data.providers)) setProviders(data.providers);
+        } else if (eventName === "session_updated") {
+          const snap = parsed as ManagedSessionSnapshot;
+          if (!snap?.sessionId) return;
+          removedSessionIdsRef.current.delete(snap.sessionId);
+          setManagedSessions((prev) => {
+            if (!canCommitForEpoch(streamEpoch)) return prev;
+            return { ...prev, [snap.sessionId]: snap };
+          });
+        } else if (eventName === "session_removed") {
+          const data = parsed as { sessionId?: string };
+          if (!data?.sessionId) return;
+          removedSessionIdsRef.current.add(data.sessionId);
+          setManagedSessions((prev) => {
+            if (!canCommitForEpoch(streamEpoch)) return prev;
+            const next = { ...prev };
+            delete next[data.sessionId!];
+            return next;
+          });
+        }
+      } catch {
+        // ignore malformed frame
       }
-      list.sort((a, b) => a.createdAt - b.createdAt);
-      setPendingApprovals(list);
     };
 
-    es.addEventListener("snapshot", (ev) => {
+    const connect = async () => {
       try {
-        const data = JSON.parse((ev as MessageEvent).data) as {
-          sessions?: ManagedSessionSnapshot[];
-          providers?: LocalProviderInfo[];
-        };
-        const map: Record<string, ManagedSessionSnapshot> = {};
-        for (const s of data.sessions ?? []) map[s.sessionId] = s;
-        setManagedSessions(map);
-        recomputeApprovals(map);
-        if (Array.isArray(data.providers)) setProviders(data.providers);
-      } catch {
-        // ignore malformed event
-      }
-    });
-
-    es.addEventListener("session_updated", (ev) => {
-      try {
-        const snap = JSON.parse((ev as MessageEvent).data) as ManagedSessionSnapshot;
-        if (!snap?.sessionId) return;
-        setManagedSessions((prev) => {
-          const next = { ...prev, [snap.sessionId]: snap };
-          recomputeApprovals(next);
-          return next;
+        const resp = await loopbackFetch(`${urlRef.current}/managed/events`, {
+          headers: {
+            Accept: "text/event-stream",
+            "X-Bridge-Token": tokenRef.current.trim(),
+          },
+          signal: controller.signal,
         });
-      } catch {
-        // ignore
-      }
-    });
+        if (!resp.ok || !resp.body) {
+          throw new Error(`SSE HTTP ${resp.status}`);
+        }
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
 
-    es.addEventListener("session_removed", (ev) => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as { sessionId?: string };
-        if (!data?.sessionId) return;
-        setManagedSessions((prev) => {
-          const next = { ...prev };
-          delete next[data.sessionId!];
-          recomputeApprovals(next);
-          return next;
-        });
+        while (!cancelled && canCommitForEpoch(streamEpoch)) {
+          const { done, value } = await reader.read();
+          if (done || cancelled || !canCommitForEpoch(streamEpoch)) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() ?? "";
+          for (const frame of frames) {
+            let evName = "message";
+            const dataLines: string[] = [];
+            for (const line of frame.split("\n")) {
+              if (line.startsWith("event:")) evName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length > 0) {
+              dispatchSse(evName, dataLines.join("\n"));
+            }
+          }
+        }
       } catch {
-        // ignore
+        // Reconnect below if still active
       }
-    });
+      if (!cancelled && canCommitForEpoch(streamEpoch)) {
+        reconnectTimer = window.setTimeout(() => {
+          if (!cancelled && canCommitForEpoch(streamEpoch)) connect();
+        }, 2500);
+      }
+    };
 
+    connect();
     return () => {
-      es.close();
+      cancelled = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      controller.abort();
     };
-  }, [localOnline, authenticated, controlCapable, bridgeToken, refreshWorkspaces]);
+  }, [localOnline, authenticated, controlCapable, bridgeToken, bridgePort, refreshWorkspaces, canCommitForEpoch]);
 
   const triggerLocalAction = useCallback(
     async (
@@ -341,16 +804,24 @@ export function useLocalBridge(): LocalBridgeState {
       action: "open_session_url" | "focus_app" | "open_folder" | "open_editor" | "resume_terminal",
     ) => {
       try {
-        const resp = await fetch(`${LOCAL_BRIDGE_URL}/action`, {
+        const resp = await loopbackFetch(`${urlRef.current}/action`, {
           method: "POST",
           headers: buildHeaders(true),
           body: JSON.stringify({ sessionId, action }),
         });
         const data = (await resp.json()) as { ok?: boolean; message?: string };
-        return { ok: Boolean(data.ok), message: data.message || (resp.ok ? "已执行。" : "执行失败。") };
+        return {
+          ok: Boolean(data.ok),
+          message:
+            data.message ||
+            (resp.ok ? copyRef.current.bridgeErrActionDone : copyRef.current.bridgeErrActionFail),
+        };
       } catch {
         setLocalOnline(false);
-        return { ok: false, message: "未连上本机控制服务（127.0.0.1:47891）。" };
+        return {
+          ok: false,
+          message: `${copyRef.current.bridgeErrOfflinePrefix}${urlRef.current}${copyRef.current.bridgeErrOfflineSuffix}`,
+        };
       }
     },
     [buildHeaders],
@@ -359,7 +830,7 @@ export function useLocalBridge(): LocalBridgeState {
   const fetchResumeCmd = useCallback(
     async (sessionId: string) => {
       try {
-        const resp = await fetch(`${LOCAL_BRIDGE_URL}/session/${encodeURIComponent(sessionId)}`, {
+        const resp = await loopbackFetch(`${urlRef.current}/session/${encodeURIComponent(sessionId)}`, {
           headers: buildHeaders(),
         });
         if (!resp.ok) return null;
@@ -380,8 +851,20 @@ export function useLocalBridge(): LocalBridgeState {
       permissionMode: ManagedPermissionMode;
       title?: string;
     }) => {
+      const reqAuthEpoch = authEpochRef.current;
+      const reqPrivateEpoch = privateEpochRef.current;
+      // Never POST a managed task before the active bridge pairing has completed authentication (F5)
+      if (!authedRef.current || !isValidBridgeToken(tokenRef.current)) {
+        return { ok: false, message: copyRef.current.bridgePairNeeded };
+      }
+      // App-level single-flight start lock survives Office <-> Workshop unmounts and prevents duplicate tasks (F9)
+      if (startBusyRef.current) {
+        return { ok: false, message: copyRef.current.newTaskStart };
+      }
+      startBusyRef.current = true;
+      setStartBusy(true);
       try {
-        const resp = await fetch(`${LOCAL_BRIDGE_URL}/managed/sessions`, {
+        const resp = await loopbackFetch(`${urlRef.current}/managed/sessions`, {
           method: "POST",
           headers: buildHeaders(true),
           body: JSON.stringify(input),
@@ -391,15 +874,35 @@ export function useLocalBridge(): LocalBridgeState {
           session?: ManagedSessionSnapshot;
           message?: string;
         };
-        if (data.ok && data.session) {
-          setManagedSessions((prev) => ({ ...prev, [data.session!.sessionId]: data.session! }));
+        const outcome = resolveMutationOutcome({
+          dataOk: Boolean(data.ok),
+          session: data.session,
+          message: data.message,
+          reqAuthEpoch,
+          currentAuthEpoch: authEpochRef.current,
+          hasValidToken: isValidBridgeToken(tokenRef.current),
+          canCommitPrivate: canCommitForEpoch(reqPrivateEpoch),
+        });
+        if (outcome.shouldCommit && outcome.session) {
+          setManagedSessions((prev) =>
+            mergeManagedSnapshot(prev, outcome.session!, removedSessionIdsRef.current),
+          );
         }
-        return { ok: Boolean(data.ok), session: data.session, message: data.message };
+        return {
+          ok: outcome.ok,
+          session: outcome.session,
+          message: outcome.message,
+        };
       } catch {
-        return { ok: false, message: "无法连接本机桥接，请确认最新版 bridge 正在运行。" };
+        return { ok: false, message: copyRef.current.bridgeErrStartFail };
+      } finally {
+        if (authEpochRef.current === reqAuthEpoch) {
+          startBusyRef.current = false;
+          setStartBusy(false);
+        }
       }
     },
-    [buildHeaders],
+    [buildHeaders, canCommitForEpoch],
   );
 
   const adoptSession = useCallback(
@@ -408,8 +911,13 @@ export function useLocalBridge(): LocalBridgeState {
       prompt: string;
       permissionMode: ManagedPermissionMode;
     }) => {
+      const reqAuthEpoch = authEpochRef.current;
+      const reqPrivateEpoch = privateEpochRef.current;
+      if (!authedRef.current || !isValidBridgeToken(tokenRef.current)) {
+        return { ok: false, message: copyRef.current.bridgePairNeeded };
+      }
       try {
-        const resp = await fetch(`${LOCAL_BRIDGE_URL}/managed/adopt`, {
+        const resp = await loopbackFetch(`${urlRef.current}/managed/adopt`, {
           method: "POST",
           headers: buildHeaders(true),
           body: JSON.stringify(input),
@@ -419,22 +927,42 @@ export function useLocalBridge(): LocalBridgeState {
           session?: ManagedSessionSnapshot;
           message?: string;
         };
-        if (data.ok && data.session) {
-          setManagedSessions((prev) => ({ ...prev, [data.session!.sessionId]: data.session! }));
+        const outcome = resolveMutationOutcome({
+          dataOk: Boolean(data.ok),
+          session: data.session,
+          message: data.message,
+          reqAuthEpoch,
+          currentAuthEpoch: authEpochRef.current,
+          hasValidToken: isValidBridgeToken(tokenRef.current),
+          canCommitPrivate: canCommitForEpoch(reqPrivateEpoch),
+        });
+        if (outcome.shouldCommit && outcome.session) {
+          setManagedSessions((prev) =>
+            mergeManagedSnapshot(prev, outcome.session!, removedSessionIdsRef.current),
+          );
         }
-        return { ok: Boolean(data.ok), session: data.session, message: data.message };
+        return {
+          ok: outcome.ok,
+          session: outcome.session,
+          message: outcome.message,
+        };
       } catch {
-        return { ok: false, message: "接管外部会话失败，请确认本机 bridge 在线。" };
+        return { ok: false, message: copyRef.current.bridgeErrAdoptFail };
       }
     },
-    [buildHeaders],
+    [buildHeaders, canCommitForEpoch],
   );
 
   const sendManagedMessage = useCallback(
     async (sessionId: string, text: string) => {
+      const reqAuthEpoch = authEpochRef.current;
+      const reqPrivateEpoch = privateEpochRef.current;
+      if (!authedRef.current || !isValidBridgeToken(tokenRef.current)) {
+        return { ok: false, message: copyRef.current.bridgePairNeeded };
+      }
       try {
-        const resp = await fetch(
-          `${LOCAL_BRIDGE_URL}/managed/sessions/${encodeURIComponent(sessionId)}/message`,
+        const resp = await loopbackFetch(
+          `${urlRef.current}/managed/sessions/${encodeURIComponent(sessionId)}/message`,
           {
             method: "POST",
             headers: buildHeaders(true),
@@ -446,32 +974,61 @@ export function useLocalBridge(): LocalBridgeState {
           session?: ManagedSessionSnapshot;
           message?: string;
         };
-        if (data.ok && data.session) {
-          setManagedSessions((prev) => ({ ...prev, [data.session!.sessionId]: data.session! }));
+        const outcome = resolveMutationOutcome({
+          dataOk: Boolean(data.ok),
+          session: data.session,
+          message: data.message,
+          reqAuthEpoch,
+          currentAuthEpoch: authEpochRef.current,
+          hasValidToken: isValidBridgeToken(tokenRef.current),
+          canCommitPrivate: canCommitForEpoch(reqPrivateEpoch),
+        });
+        if (outcome.shouldCommit && outcome.session) {
+          setManagedSessions((prev) =>
+            mergeManagedSnapshot(prev, outcome.session!, removedSessionIdsRef.current, {
+              allowInsert: false,
+            }),
+          );
         }
-        return { ok: Boolean(data.ok), session: data.session, message: data.message };
+        return {
+          ok: outcome.ok,
+          session: outcome.session,
+          message: outcome.message,
+        };
       } catch {
-        return { ok: false, message: "发送指令失败，本机桥接不可达。" };
+        return { ok: false, message: copyRef.current.bridgeErrSendFail };
       }
     },
-    [buildHeaders],
+    [buildHeaders, canCommitForEpoch],
   );
 
   const respondApproval = useCallback(
-    async (sessionId: string, approvalId: string, decisionId: string) => {
+    async (sessionId: string, approvalId: string, decisionId: string, inputValue?: string) => {
       try {
-        const resp = await fetch(
-          `${LOCAL_BRIDGE_URL}/managed/sessions/${encodeURIComponent(sessionId)}/approve`,
+        const payload: { approvalId: string; decisionId: string; inputValue?: string } = {
+          approvalId,
+          decisionId,
+        };
+        if (typeof inputValue === "string") {
+          payload.inputValue = inputValue;
+        }
+        const resp = await loopbackFetch(
+          `${urlRef.current}/managed/sessions/${encodeURIComponent(sessionId)}/approve`,
           {
             method: "POST",
             headers: buildHeaders(true),
-            body: JSON.stringify({ approvalId, decisionId }),
+            body: JSON.stringify(payload),
           },
         );
         const data = (await resp.json()) as { ok?: boolean; message?: string };
-        return { ok: Boolean(data.ok), message: data.message || (resp.ok ? "已提交审批。" : "审批失败。") };
+        return {
+          ok: Boolean(data.ok),
+          message:
+            data.message ||
+            (resp.ok ? copyRef.current.bridgeErrApproveDone : copyRef.current.bridgeErrApproveFail),
+        };
       } catch {
-        return { ok: false, message: "提交审批失败，请确认本机 bridge 在线。" };
+        return { ok: false, message: copyRef.current.bridgeErrApproveOffline };
       }
     },
     [buildHeaders],
@@ -480,17 +1037,21 @@ export function useLocalBridge(): LocalBridgeState {
   const interruptManagedSession = useCallback(
     async (sessionId: string) => {
       try {
-        const resp = await fetch(
-          `${LOCAL_BRIDGE_URL}/managed/sessions/${encodeURIComponent(sessionId)}/interrupt`,
+        const resp = await loopbackFetch(
+          `${urlRef.current}/managed/sessions/${encodeURIComponent(sessionId)}/interrupt`,
           {
             method: "POST",
             headers: buildHeaders(true),
           },
         );
         const data = (await resp.json()) as { ok?: boolean; message?: string };
-        return { ok: Boolean(data.ok), message: data.message };
+        const ok = Boolean(resp.ok && data.ok);
+        return {
+          ok,
+          message: ok ? data.message : data.message || copyRef.current.bridgeErrInterruptFail,
+        };
       } catch {
-        return { ok: false, message: "中止失败。" };
+        return { ok: false, message: copyRef.current.bridgeErrInterruptFail };
       }
     },
     [buildHeaders],
@@ -498,28 +1059,30 @@ export function useLocalBridge(): LocalBridgeState {
 
   const closeManagedSession = useCallback(
     async (sessionId: string) => {
+      const reqEpoch = privateEpochRef.current;
       try {
-        const resp = await fetch(
-          `${LOCAL_BRIDGE_URL}/managed/sessions/${encodeURIComponent(sessionId)}/close`,
+        const resp = await loopbackFetch(
+          `${urlRef.current}/managed/sessions/${encodeURIComponent(sessionId)}/close`,
           {
             method: "POST",
             headers: buildHeaders(true),
           },
         );
-        const data = (await resp.json()) as { ok?: boolean };
-        if (data.ok) {
+        const data = (await resp.json()) as { ok?: boolean; message?: string };
+        if (data.ok && canCommitForEpoch(reqEpoch)) {
+          removedSessionIdsRef.current.add(sessionId);
           setManagedSessions((prev) => {
             const next = { ...prev };
             delete next[sessionId];
             return next;
           });
         }
-        return { ok: Boolean(data.ok) };
+        return { ok: Boolean(data.ok), message: data.message };
       } catch {
-        return { ok: false };
+        return { ok: false, message: copyRef.current.bridgeErrCloseFail };
       }
     },
-    [buildHeaders],
+    [buildHeaders, canCommitForEpoch],
   );
 
   return {
@@ -527,13 +1090,18 @@ export function useLocalBridge(): LocalBridgeState {
     authRequired,
     authenticated,
     controlCapable,
+    startBusy,
+    bridgePort,
+    bridgeUrl,
     bridgeToken,
     providers,
     workspaces,
     localTargets,
     managedSessions,
     pendingApprovals,
+    ensureLocalToken,
     saveToken,
+    savePort,
     clearToken,
     markOffline: () => setLocalOnline(false),
     refreshWorkspaces,

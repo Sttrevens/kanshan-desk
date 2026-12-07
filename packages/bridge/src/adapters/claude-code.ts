@@ -2,14 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  isOpaqueId,
-  redactText,
+  clampRawText,
   sanitizeProjectName,
   type KanshanSession,
   type SessionTraceStep,
 } from "../../../shared/src/index.ts";
 import { registerLocalTarget } from "../local-actions.ts";
+import { sanitizePublicProjectName } from "../runtime/manager.ts";
 import { filterLiveSessions, type ProcessSnapshot } from "../runtime-liveness.ts";
+import { extractJsonStringField, readBoundedHeadAndTailLines } from "./file-slice.ts";
 
 const CLAUDE_LIVENESS_POLICY = {
   kind: "cli" as const,
@@ -20,6 +21,15 @@ const CLAUDE_LIVENESS_POLICY = {
     excludeArgs: /--input-format\s+stream-json/i,
   },
 };
+
+function isExistingDirectory(dir: string | undefined): dir is string {
+  if (!dir) return false;
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
 
 export function collectClaudeCodeSessions(
   now = Date.now(),
@@ -62,23 +72,62 @@ export function collectClaudeCodeSessions(
   candidates.sort((a, b) => b.mtime - a.mtime);
   const out: KanshanSession[] = [];
   const sessionCwds = new Map<string, string>();
+  const sessionExternalIds = new Map<string, string>();
+  const activeWindowMs = 30 * 60_000;
+  const resumedTokens = snapshot
+    ? snapshot.getExplicitResumedSessionTokens(CLAUDE_LIVENESS_POLICY.match)
+    : null;
+  const matchesResumedFile = (filePath: string): boolean => {
+    if (!resumedTokens || resumedTokens.size === 0) return false;
+    const base = path.basename(filePath, ".jsonl");
+    for (const tok of resumedTokens) {
+      if (base === tok || base.includes(tok) || filePath.endsWith(`/${tok}`)) return true;
+    }
+    return false;
+  };
 
-  for (const item of candidates.slice(0, Math.max(limit * 3, 6))) {
+  for (const item of candidates.slice(0, Math.max(limit * 20, 60))) {
     try {
-      const raw = fs.readFileSync(item.file, "utf8");
-      const lines = raw.split(/\r?\n/).filter(Boolean).slice(-60);
+      // Pre-filter stale transcripts before touching disk (F12), unless explicitly named by a live `--resume` process (F6)
+      if (snapshot && now - item.mtime > activeWindowMs && !matchesResumedFile(item.file)) continue;
+      const { headLines, tailLines: lines, rawHeadSlice } = readBoundedHeadAndTailLines(item.file, {
+        maxHeadLines: 8,
+        maxTailLines: 60,
+        headBytes: 64 * 1024,
+        tailBytes: 128 * 1024,
+      });
       let rawSessionId = path.basename(item.file, ".jsonl");
       let rawCwd: string | undefined;
       let gitBranch: string | undefined;
-      let projectName = sanitizeProjectName(item.dirName);
-      let title = projectName;
-      let currentTask: string | undefined;
-      let lastSummary: string | undefined;
+      // Preserve up to 1024 chars across head/fallback/tail extraction without premature pattern mutation so outbound token redaction sees full basenames (F1/F2)
+      let projectName = sanitizeProjectName(item.dirName, 1024, { deferPatternRedaction: true });
       let tokensUsed = 0;
       let model = "claude-code";
       let lastType = "idle";
       let hasError = false;
       const steps: SessionTraceStep[] = [];
+
+      for (const hLine of headLines) {
+        try {
+          const obj = JSON.parse(hLine) as Record<string, unknown>;
+          if (typeof obj.sessionId === "string" && obj.sessionId.trim()) rawSessionId = obj.sessionId;
+          if (typeof obj.cwd === "string" && obj.cwd.trim()) {
+            rawCwd = obj.cwd;
+            projectName = sanitizeProjectName(obj.cwd, 1024, { deferPatternRedaction: true });
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (!rawCwd && rawHeadSlice) {
+        const fallbackCwd = extractJsonStringField(rawHeadSlice, "cwd");
+        if (fallbackCwd) {
+          rawCwd = fallbackCwd;
+          projectName = sanitizeProjectName(fallbackCwd, 1024, { deferPatternRedaction: true });
+        }
+        const fallbackSid = extractJsonStringField(rawHeadSlice, "sessionId");
+        if (fallbackSid) rawSessionId = fallbackSid;
+      }
 
       for (let i = 0; i < lines.length; i++) {
         try {
@@ -87,22 +136,16 @@ export function collectClaudeCodeSessions(
             typeof obj.timestamp === "string"
               ? Date.parse(obj.timestamp) || item.mtime
               : item.mtime;
-          if (typeof obj.sessionId === "string") rawSessionId = obj.sessionId;
-          if (typeof obj.cwd === "string") {
+          if (typeof obj.sessionId === "string" && obj.sessionId.trim()) rawSessionId = obj.sessionId;
+          if (typeof obj.cwd === "string" && obj.cwd.trim()) {
             rawCwd = obj.cwd;
-            projectName = sanitizeProjectName(obj.cwd);
+            projectName = sanitizeProjectName(obj.cwd, 1024, { deferPatternRedaction: true });
           }
           if (typeof obj.gitBranch === "string" && obj.gitBranch.trim()) {
-            gitBranch = redactText(obj.gitBranch, 36);
+            // Preserve enough length without premature pattern mutation so outbound pairing-token scrubbing sees intact tokens first (F1/F2)
+            gitBranch = clampRawText(obj.gitBranch, 1024);
           }
-          if (
-            typeof obj.customTitle === "string" &&
-            obj.customTitle.trim() &&
-            !isOpaqueId(obj.customTitle.trim())
-          ) {
-            title = redactText(obj.customTitle, 36);
-          }
-          if (typeof obj.requestedModel === "string") model = redactText(obj.requestedModel, 32);
+          if (typeof obj.requestedModel === "string") model = clampRawText(obj.requestedModel, 1024);
           if (obj.modelUsage && typeof obj.modelUsage === "object") {
             for (const val of Object.values(obj.modelUsage as Record<string, Record<string, number>>)) {
               if (val && typeof val === "object") {
@@ -113,6 +156,7 @@ export function collectClaudeCodeSessions(
               }
             }
           }
+          // Emit strictly non-transcript structural telemetry (F1)
           if (obj.message && typeof obj.message === "object") {
             const msg = obj.message as Record<string, unknown>;
             const u = msg.usage as Record<string, number> | undefined;
@@ -122,37 +166,33 @@ export function collectClaudeCodeSessions(
             const role = String(msg.role || obj.type || "");
             const content = msg.content;
             if (typeof content === "string" && content.trim()) {
-              const clean = redactText(content, 100);
-              if (role === "user") currentTask = clean;
-              if (role === "assistant") lastSummary = clean;
               steps.push({
                 id: `cc-${i}`,
                 timestamp: ts,
                 kind: role === "user" ? "user" : "assistant",
                 label: role === "user" ? "指令" : "回复",
-                detail: clean,
+                detail: role === "user" ? "已发送本机指令" : "已返回回复，全文仅留本机",
               });
             } else if (Array.isArray(content)) {
               for (const block of content) {
                 if (!block || typeof block !== "object") continue;
                 const b = block as Record<string, unknown>;
                 if (b.type === "tool_use") {
-                  const tName = redactText(String(b.name || "tool"), 20);
-                  const inp = (b.input ?? {}) as Record<string, unknown>;
-                  const arg = inp.file_path || inp.path || inp.command || inp.pattern;
-                  const detail = typeof arg === "string" ? `${tName}: ${redactText(arg, 76)}` : `调用 ${tName}`;
-                  steps.push({ id: `cc-${i}-t`, timestamp: ts, kind: "tool", label: tName, detail });
-                  lastSummary = detail;
+                  const tName = clampRawText(String(b.name || "tool"), 1024);
+                  steps.push({
+                    id: `cc-${i}-t`,
+                    timestamp: ts,
+                    kind: "tool",
+                    label: tName,
+                    detail: `调用工具 ${tName}`,
+                  });
                 } else if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-                  const clean = redactText(b.text, 100);
-                  if (role === "user") currentTask = clean;
-                  if (role === "assistant") lastSummary = clean;
                   steps.push({
                     id: `cc-${i}-x`,
                     timestamp: ts,
                     kind: role === "user" ? "user" : "assistant",
                     label: role === "user" ? "指令" : "回复",
-                    detail: clean,
+                    detail: role === "user" ? "已发送本机指令" : "已返回回复，全文仅留本机",
                   });
                 }
               }
@@ -166,7 +206,7 @@ export function collectClaudeCodeSessions(
               timestamp: ts,
               kind: "error",
               label: "Hook 报错",
-              detail: redactText(String(obj.hookErrors[0]), 100),
+              detail: "检测到工具或 Hook 异常，详情仅留本机",
             });
           }
         } catch {
@@ -183,39 +223,45 @@ export function collectClaudeCodeSessions(
       if (excludeExternalIds?.has(rawSessionId)) continue;
 
       const sessionId = `cc:${rawSessionId.slice(0, 24)}`;
-      const validCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : undefined;
+      const validCwd = isExistingDirectory(rawCwd) ? rawCwd : undefined;
       if (validCwd) sessionCwds.set(sessionId, validCwd);
+      sessionExternalIds.set(sessionId, rawSessionId);
+      const safeProject = sanitizePublicProjectName(rawCwd || "", projectName, {
+        maxLength: 1024,
+        deferUsernameScrub: true,
+      });
+      const safeTitle = `${safeProject} Claude 会话`;
       const localHints = registerLocalTarget({
         sessionId,
         source: "claude-code",
         cwd: validCwd,
         resumeCmd: `claude --resume ${rawSessionId}`,
-        adoptSpec: {
-          provider: "claude-code",
-          externalId: rawSessionId,
-          cwd: validCwd,
-          title: title || `${projectName} 会话`,
-        },
+        adoptSpec: validCwd
+          ? {
+              provider: "claude-code",
+              externalId: rawSessionId,
+              cwd: validCwd,
+              title: safeTitle,
+            }
+          : undefined,
       });
 
       out.push({
         sessionId,
         source: "claude-code",
-        sessionTitle: title || `${projectName} 会话`,
-        projectName,
+        sessionTitle: safeTitle,
+        projectName: safeProject,
         gitBranch,
-        currentTask: currentTask || title,
         state,
         controlMode: localHints.canAdopt ? "adoptable" : "observer",
         summary:
-          lastSummary ||
-          (state === "working"
+          state === "working"
             ? "Claude Code 正在编辑代码或输出回复"
             : state === "thinking"
               ? "Claude Code 正在规划实现步骤"
               : state === "error"
-                ? "检测到工具或 Hook 报错"
-                : "Claude Code 最近活跃会话，当前待命"),
+                ? "检测到工具或 Hook 报错，详情仅留本机"
+                : "Claude Code 最近活跃会话，当前待命",
         tokensUsed: Math.max(tokensUsed, lines.length * 350),
         completedTasks: state === "idle" ? 1 : 0,
         rescuedErrors: 0,
@@ -234,7 +280,7 @@ export function collectClaudeCodeSessions(
 
   return filterLiveSessions(
     out,
-    { ...CLAUDE_LIVENESS_POLICY, sessionCwds },
+    { ...CLAUDE_LIVENESS_POLICY, sessionCwds, sessionExternalIds },
     snapshot,
     now,
   ).slice(0, limit);

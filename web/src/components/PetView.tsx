@@ -1,14 +1,13 @@
 import { useEffect, useRef } from "react";
 import { Coffee, Maximize2 } from "lucide-react";
 import {
-  SOURCE_META,
   formatTokens,
   type KanshanSession,
   type ProgressionSummary,
   type ThemePack,
 } from "../../../packages/shared/src/index.ts";
 import { drawKanshanFigurine } from "../canvas/kanshan-renderer.ts";
-import { COPY } from "../copy.ts";
+import { localizeSourceMeta, useI18n } from "../i18n.tsx";
 
 interface PetViewProps {
   sessions: KanshanSession[];
@@ -35,8 +34,13 @@ export function PetView({
   onFeedCoffee,
   onOpenFull,
 }: PetViewProps) {
+  const { lang, copy } = useI18n();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const focus = pickPrioritySession(sessions);
+  const isDarkTheme =
+    theme.id === "rpg-arctic" ||
+    theme.proceduralStyle === "ramen_shop" ||
+    theme.proceduralStyle === "starship";
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -59,7 +63,7 @@ export function PetView({
       ctx.fillRect(0, 0, w, h);
 
       if (focus) {
-        const meta = SOURCE_META[focus.source];
+        const meta = localizeSourceMeta(focus.source, lang);
         drawKanshanFigurine(ctx, {
           x: w / 2,
           y: h * 0.72,
@@ -76,14 +80,16 @@ export function PetView({
           timeSec: ts / 1000,
           walking: false,
           unlocks: progression.unlockedItems,
-          isDarkTheme: theme.id === "rpg-arctic",
+          isDarkTheme,
         });
       }
       raf = window.requestAnimationFrame(draw);
     };
     raf = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(raf);
-  }, [focus, theme, progression.unlockedItems]);
+  }, [focus, theme, progression.unlockedItems, lang, isDarkTheme]);
+
+  const focusMeta = focus ? localizeSourceMeta(focus.source, lang) : null;
 
   return (
     <main className="pet-shell">
@@ -92,19 +98,22 @@ export function PetView({
           <canvas ref={canvasRef} className="diorama-canvas" />
         </div>
         <div className="pet-body">
-          {focus ? (
+          {focus && focusMeta ? (
             <>
               <div className="session-row-top">
                 <strong className="session-title">{focus.sessionTitle}</strong>
                 <span
                   className="source-chip"
-                  style={{ background: SOURCE_META[focus.source].badgeColor }}
+                  style={{ background: focusMeta.badgeColor }}
                 >
-                  {SOURCE_META[focus.source].shortLabel}
+                  {focusMeta.shortLabel}
                 </span>
               </div>
               <p className="panel-sub">
-                {theme.copyMap[focus.state]}，累计 {formatTokens(focus.tokensUsed)} tokens。
+                {theme.copyMap[focus.state]}
+                {copy.petTokensPrefix}
+                {formatTokens(focus.tokensUsed)}
+                {copy.petTokensSuffix}
               </p>
               <div className="action-row">
                 <button
@@ -117,15 +126,15 @@ export function PetView({
                 </button>
                 <button type="button" className="ghost-btn" onClick={onOpenFull}>
                   <Maximize2 size={14} />
-                  <span>{COPY.petOpenFull}</span>
+                  <span>{copy.petOpenFull}</span>
                 </button>
               </div>
             </>
           ) : (
             <>
-              <p className="panel-sub">{COPY.petEmpty}</p>
+              <p className="panel-sub">{copy.petEmpty}</p>
               <button type="button" className="primary-btn" onClick={onOpenFull}>
-                {COPY.petOpenFull}
+                {copy.petOpenFull}
               </button>
             </>
           )}

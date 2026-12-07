@@ -1,14 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
-import { SOURCE_META } from "../../../packages/shared/src/index.ts";
 import type { PendingApproval } from "../hooks/useLocalBridge.ts";
+import { localizeSourceMeta, useI18n } from "../i18n.tsx";
 
 interface ApprovalCardProps {
   approval: PendingApproval;
   showSessionLink?: boolean;
   sessionTitle?: string;
   onJumpSession?: (sessionId: string) => void;
-  onDecide: (sessionId: string, approvalId: string, decisionId: string) => Promise<{ ok: boolean; message: string }>;
+  onDecide: (
+    sessionId: string,
+    approvalId: string,
+    decisionId: string,
+    inputValue?: string,
+  ) => Promise<{ ok: boolean; message: string }>;
 }
 
 export function ApprovalCard({
@@ -18,13 +23,31 @@ export function ApprovalCard({
   onJumpSession,
   onDecide,
 }: ApprovalCardProps) {
+  const { lang, copy } = useI18n();
   const [busy, setBusy] = useState(false);
-  const meta = SOURCE_META[approval.provider];
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [inputText, setInputText] = useState(approval.defaultValue ?? "");
+  const meta = localizeSourceMeta(approval.provider, lang);
+  const isTextInput = approval.kind === "input";
+
+  useEffect(() => {
+    setInputText(approval.defaultValue ?? "");
+    setErrorMsg(null);
+  }, [approval.id, approval.defaultValue]);
 
   const handleClick = async (decisionId: string) => {
     setBusy(true);
+    setErrorMsg(null);
     try {
-      await onDecide(approval.sessionId, approval.id, decisionId);
+      const res = await onDecide(
+        approval.sessionId,
+        approval.id,
+        decisionId,
+        isTextInput ? inputText : undefined,
+      );
+      if (res && !res.ok) {
+        setErrorMsg(res.message || copy.bridgeErrApproveFail);
+      }
     } finally {
       setBusy(false);
     }
@@ -51,6 +74,27 @@ export function ApprovalCard({
         </button>
       )}
       <pre className="approval-detail">{approval.detail}</pre>
+      {isTextInput &&
+        (approval.inputMultiline && !approval.inputSecret ? (
+          <textarea
+            className="composer-textarea approval-input"
+            rows={3}
+            disabled={busy}
+            value={inputText}
+            placeholder={approval.inputPlaceholder || copy.approvalInputPlaceholder}
+            onChange={(e) => setInputText(e.target.value)}
+          />
+        ) : (
+          <input
+            type={approval.inputSecret ? "password" : "text"}
+            autoComplete="off"
+            className="text-input approval-input"
+            disabled={busy}
+            value={inputText}
+            placeholder={approval.inputPlaceholder || copy.approvalInputPlaceholder}
+            onChange={(e) => setInputText(e.target.value)}
+          />
+        ))}
       <div className="action-row">
         {approval.options.map((opt) => (
           <button
@@ -71,6 +115,7 @@ export function ApprovalCard({
           </button>
         ))}
       </div>
+      {errorMsg && <div className="feedback-banner error-tone">{errorMsg}</div>}
     </div>
   );
 }

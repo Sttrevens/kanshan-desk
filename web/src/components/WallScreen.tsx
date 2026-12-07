@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { ThemePack, ZhihuHotItem } from "../../../packages/shared/src/index.ts";
-import { COPY } from "../copy.ts";
+import { useI18n } from "../i18n.tsx";
 import type {
   HotListPayload,
   OAuthUser,
@@ -30,6 +30,20 @@ function rankClass(rank: number): string {
   return "wall-rank tabular";
 }
 
+function formatHeatText(heatText: string, lang: "zh" | "en"): string {
+  if (lang === "zh") return heatText;
+  const rankMatch = heatText.match(/热榜第\s*(\d+)/);
+  if (rankMatch) return `#${rankMatch[1]}`;
+  const wanMatch = heatText.match(/([\d.]+)\s*万热度/);
+  if (wanMatch) {
+    const val = Number(wanMatch[1]);
+    if (Number.isFinite(val)) {
+      return val >= 100 ? `${(val / 100).toFixed(1)}M` : `${Math.round(val * 10)}K`;
+    }
+  }
+  return heatText;
+}
+
 export function WallScreen({
   theme,
   hotList,
@@ -41,6 +55,7 @@ export function WallScreen({
   onPickTopic,
   onPickPersonalItem,
 }: WallScreenProps) {
+  const { lang, copy } = useI18n();
   const [channel, setChannel] = useState<WallChannel>("hot");
 
   useEffect(() => {
@@ -84,7 +99,7 @@ export function WallScreen({
             知
           </span>
           {oauthUser ? (
-            <div className="wall-channel-tabs" role="tablist" aria-label="知乎频道切换">
+            <div className="wall-channel-tabs" role="tablist" aria-label={copy.wallChannelAria}>
               <button
                 type="button"
                 role="tab"
@@ -92,7 +107,7 @@ export function WallScreen({
                 className={`wall-tab-btn ${channel === "hot" ? "active" : ""}`}
                 onClick={() => switchChannel("hot")}
               >
-                {COPY.wallTabHot}
+                {copy.wallTabHot}
               </button>
               <button
                 type="button"
@@ -101,7 +116,7 @@ export function WallScreen({
                 className={`wall-tab-btn ${channel === "collections" ? "active" : ""}`}
                 onClick={() => switchChannel("collections")}
               >
-                {COPY.wallTabCollections}
+                {copy.wallTabCollections}
               </button>
               <button
                 type="button"
@@ -110,18 +125,18 @@ export function WallScreen({
                 className={`wall-tab-btn ${channel === "followees" ? "active" : ""}`}
                 onClick={() => switchChannel("followees")}
               >
-                {COPY.wallTabFollowees}
+                {copy.wallTabFollowees}
               </button>
             </div>
           ) : (
             <div className="wall-channel-tabs">
-              <span className="wall-tab-btn active">{COPY.wallTabHot}</span>
+              <span className="wall-tab-btn active">{copy.wallTabHot}</span>
               <span className="wall-source-tag">
                 {hotList.source === "zhihu_open_api"
-                  ? "官方实时"
+                  ? copy.wallScreenSourceOpenApi
                   : hotList.source === "zhihu_hot_live"
-                    ? "实时"
-                    : "离线"}
+                    ? copy.wallScreenSourceLive
+                    : copy.wallScreenSourceFallback}
               </span>
             </div>
           )}
@@ -133,8 +148,8 @@ export function WallScreen({
           onClick={handleRefresh}
           aria-busy={isBusy}
           disabled={isBusy}
-          aria-label={COPY.wallScreenRefresh}
-          title={COPY.wallScreenRefresh}
+          aria-label={copy.wallScreenRefresh}
+          title={copy.wallScreenRefresh}
         >
           <RefreshCw size={10} />
         </button>
@@ -142,7 +157,7 @@ export function WallScreen({
 
       {channel === "hot" ? (
         hotList.items.length === 0 ? (
-          <div className="wall-screen-empty">{hotList.notice || COPY.wallScreenEmpty}</div>
+          <div className="wall-screen-empty">{hotList.notice || copy.wallScreenEmpty}</div>
         ) : (
           <ul className="wall-hot-list">
             {hotList.items.slice(0, 12).map((item) => (
@@ -151,11 +166,11 @@ export function WallScreen({
                   type="button"
                   className="wall-hot-item"
                   onClick={() => onPickTopic(item)}
-                  title={`点击派刘看山拆解：${item.title}`}
+                  title={`${copy.wallPickTopicPrefix}${item.title}`}
                 >
                   <span className={rankClass(item.rank)}>{item.rank}</span>
                   <span className="wall-item-title">{item.title}</span>
-                  <span className="wall-item-heat tabular">{item.heatText}</span>
+                  <span className="wall-item-heat tabular">{formatHeatText(item.heatText, lang)}</span>
                 </button>
               </li>
             ))}
@@ -164,8 +179,8 @@ export function WallScreen({
       ) : personalItems.length === 0 ? (
         <div className="wall-screen-empty">
           {personalFeed.loading
-            ? "同步中"
-            : personalFeed.notice || "暂无公开条目，点击刷新重试。"}
+            ? copy.wallPersonalSyncing
+            : personalFeed.notice || copy.wallPersonalEmpty}
         </div>
       ) : (
         <ul className="wall-hot-list">
