@@ -579,6 +579,47 @@
   background: var(--bg-muted);
 }
 
+/* Pending feedback for any button that marks itself in flight: dim + progress cursor, label unchanged */
+button[aria-busy="true"],
+button[aria-busy="true"]:disabled {
+  opacity: 0.6;
+  cursor: progress;
+  animation: kanshan-pending-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes kanshan-pending-pulse {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(0.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy="true"],
+  button[aria-busy="true"]:disabled {
+    animation: none;
+  }
+}
+
+.hooks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hooks-row {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 /* Right compact inspector surface */
 .side-panel {
   background: var(--bg-surface);

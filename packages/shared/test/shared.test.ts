@@ -224,6 +224,71 @@ describe("reduceEventIntoSessions", () => {
     assert.equal(next[next.length - 1].sessionId, "overflow");
   });
 
+  it("never evicts isDemo preset desks when dispatching many zhihu tasks", () => {
+    const demo = [
+      makeSession({ sessionId: "demo-a", source: "kstation", isDemo: true, tokensUsed: 54800, startedAt: 1000 }),
+      makeSession({ sessionId: "demo-b", source: "claude-code", isDemo: true, tokensUsed: 38200, startedAt: 1100 }),
+      makeSession({ sessionId: "demo-c", source: "codex", isDemo: true, tokensUsed: 29400, startedAt: 1200 }),
+      makeSession({ sessionId: "demo-d", source: "antigravity", isDemo: true, tokensUsed: 21900, startedAt: 1300 }),
+      makeSession({ sessionId: "demo-e", source: "pi-durable", isDemo: true, tokensUsed: 19600, startedAt: 1400 }),
+    ];
+    const baselineTokens = computeProgression(demo).totalTokens;
+    let sessions = demo;
+    for (let i = 0; i < 10; i++) {
+      sessions = reduceEventIntoSessions(
+        sessions,
+        makeEvent({
+          sessionId: `task-${i}`,
+          source: "zhihu-task",
+          timestamp: 5000 + i,
+          tokensDelta: 1200,
+        }),
+      );
+    }
+    assert.ok(sessions.length <= 12);
+    for (const d of demo) {
+      assert.ok(
+        sessions.some((s) => s.sessionId === d.sessionId),
+        `preset desk ${d.sessionId} must survive`,
+      );
+    }
+    assert.ok(sessions.filter((s) => s.source === "zhihu-task").length <= 4);
+    assert.ok(computeProgression(sessions).totalTokens >= baselineTokens);
+  });
+
+  it("evicts the oldest non-demo session before any isDemo preset when over the cap", () => {
+    const demo = [
+      makeSession({ sessionId: "demo-a", source: "kstation", isDemo: true, tokensUsed: 54800, startedAt: 1000 }),
+      makeSession({ sessionId: "demo-b", source: "claude-code", isDemo: true, tokensUsed: 38200, startedAt: 1100 }),
+    ];
+    const real = Array.from({ length: 10 }, (_, i) =>
+      makeSession({ sessionId: `real-${i}`, source: "codex", tokensUsed: 100, startedAt: 2000 + i }),
+    );
+    const next = reduceEventIntoSessions(
+      [...demo, ...real],
+      makeEvent({ sessionId: "overflow", source: "mcp-custom", timestamp: 9000 }),
+    );
+    assert.equal(next.length, 12);
+    assert.ok(next.some((s) => s.sessionId === "demo-a"));
+    assert.ok(next.some((s) => s.sessionId === "demo-b"));
+    assert.equal(next.some((s) => s.sessionId === "real-0"), false);
+    assert.equal(next[next.length - 1].sessionId, "overflow");
+  });
+
+  it("never evicts the session created by the current event", () => {
+    const demo = [makeSession({ sessionId: "demo-a", source: "kstation", isDemo: true, startedAt: 1000 })];
+    let sessions = demo;
+    for (let i = 0; i < 5; i++) {
+      sessions = reduceEventIntoSessions(
+        sessions,
+        makeEvent({ sessionId: `task-${i}`, source: "zhihu-task", timestamp: 5000 + i }),
+      );
+    }
+    assert.equal(sessions.filter((s) => s.source === "zhihu-task").length, 4);
+    assert.ok(sessions.some((s) => s.sessionId === "task-4"));
+    assert.equal(sessions.some((s) => s.sessionId === "task-0"), false);
+  });
+
   it("coffee_fed keeps state and sets a 45s boost", () => {
     const s = [makeSession({ state: "working" })];
     const next = reduceEventIntoSessions(s, makeEvent({ type: "coffee_fed", status: "idle", timestamp: 5000 }));

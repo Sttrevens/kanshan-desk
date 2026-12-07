@@ -18,6 +18,13 @@ import {
   resolveBrowserOpenCommand,
   timingSafeTokenEqual,
 } from "./bridge-auth.ts";
+import {
+  getHooksStatus,
+  installHooks,
+  uninstallHooks,
+  type HookToolId,
+  type HookToolStatus,
+} from "./hook-installer.ts";
 import type { HookPresenceStore } from "./hook-presence.ts";
 import type { ManagedRuntimeManager } from "./runtime/manager.ts";
 import {
@@ -45,10 +52,46 @@ export interface LocalActionServerOptions {
   authToken?: string;
   manager?: ManagedRuntimeManager;
   hookPresence?: HookPresenceStore;
+  /** Overrides the home directory used by /hooks/status|install|uninstall (tests use a temp dir for full isolation). */
+  hooksHomeDir?: string;
   onTriggerSync?: () => void;
   extraAllowedOrigins?: string[];
   onListening?: () => void;
   onListenError?: (err: NodeJS.ErrnoException) => void;
+}
+
+const HOOK_TOOL_IDS: readonly HookToolId[] = ["claude-code", "codex", "pi-durable"];
+
+export interface LocalHookToolStatus extends HookToolStatus {
+  /** Home-relative path (for example ~/.claude/settings.json) so the browser never shows an OS username. */
+  displayPath: string;
+}
+
+function toDisplayPath(target: string, homeDir: string): string {
+  const rel = path.relative(homeDir, target);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return target;
+  return `~/${rel.split(path.sep).join("/")}`;
+}
+
+function listHookStatus(hooksHomeDir?: string): LocalHookToolStatus[] {
+  const homeDir = hooksHomeDir || os.homedir();
+  return getHooksStatus({ homeDir: hooksHomeDir }).map((s) => ({
+    ...s,
+    displayPath: toDisplayPath(s.configPath, homeDir),
+  }));
+}
+
+function parseHookToolsFilter(raw: unknown): { ok: true; tools?: HookToolId[] } | { ok: false } {
+  if (raw === undefined || raw === null) return { ok: true, tools: undefined };
+  if (!Array.isArray(raw)) return { ok: false };
+  const tools: HookToolId[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !HOOK_TOOL_IDS.includes(item as HookToolId)) {
+      return { ok: false };
+    }
+    tools.push(item as HookToolId);
+  }
+  return { ok: true, tools: tools.length > 0 ? tools : undefined };
 }
 
 let targetRegistry = new Map<string, LocalSessionTarget>();
@@ -691,6 +734,44 @@ export function startLocalActionServer(
           ok: false,
           authRequired: true,
           message: "本机桥接未配对，请在 X-Bridge-Token 请求头中携带配对口令。",
+        }),
+      );
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/hooks/status") {
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ ok: true, hooks: listHookStatus(options?.hooksHomeDir) }));
+      return;
+    }
+
+    if (
+      req.method === "POST" &&
+      (url.pathname === "/hooks/install" || url.pathname === "/hooks/uninstall")
+    ) {
+      const body = await readJsonBody<{ tools?: unknown }>(req, 8192);
+      if (!body) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "无效的 JSON 请求体。" }));
+        return;
+      }
+      const parsedTools = parseHookToolsFilter(body.tools);
+      if (!parsedTools.ok) {
+        res.writeHead(400, headers);
+        res.end(JSON.stringify({ ok: false, message: "无效的 Hook 工具标识。" }));
+        return;
+      }
+      const run = url.pathname === "/hooks/install" ? installHooks : uninstallHooks;
+      const results = run({
+        homeDir: options?.hooksHomeDir,
+        tools: parsedTools.tools,
+      });
+      res.writeHead(200, headers);
+      res.end(
+        JSON.stringify({
+          ok: true,
+          results,
+          hooks: listHookStatus(options?.hooksHomeDir),
         }),
       );
       return;

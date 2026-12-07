@@ -25,7 +25,7 @@ import { ThemeWorkshop } from "./components/ThemeWorkshop.tsx";
 import { WallScreen } from "./components/WallScreen.tsx";
 import { WorkJournal } from "./components/WorkJournal.tsx";
 import { ownGet, pickLatestRescueNote, useLocalBridge } from "./hooks/useLocalBridge.ts";
-import { useOfficeRoom, type PersonalFeedItem } from "./hooks/useOfficeRoom.ts";
+import { useOfficeRoom, isDemoRoomId, type PersonalFeedItem } from "./hooks/useOfficeRoom.ts";
 import {
   localizeRank,
   localizeSession,
@@ -51,7 +51,7 @@ export function App() {
     loadingHot,
     oauth,
     personalFeed,
-    busyAction,
+    pending,
     notice,
     setNotice,
     fetchHot,
@@ -156,7 +156,7 @@ export function App() {
   );
   const isBridgeLive = localBridge.localOnline || isCloudBridgeFresh;
   const isPureDemoRoom =
-    roomId === "public-demo" && !isBridgeLive && sessions.length > 0 && sessions.every((s) => s.isDemo);
+    isDemoRoomId(roomId) && !isBridgeLive && sessions.length > 0 && sessions.every((s) => s.isDemo);
   const modeBadgeDotClass =
     localBridge.localOnline && localBridge.authenticated
       ? "live"
@@ -170,7 +170,7 @@ export function App() {
         ? copy.modeBadgePairNeeded
         : isCloudBridgeFresh
           ? copy.modeBadgeCloudOnly
-          : roomId === "public-demo"
+          : isDemoRoomId(roomId)
             ? copy.modeBadgeDemo
             : copy.modeBadgeOffline;
 
@@ -354,7 +354,7 @@ export function App() {
   const handleDispatchTask = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = taskInput.trim();
-    if (!q || busyAction) return;
+    if (!q || pending.asking) return;
     setTaskInput("");
     setSideTab("office");
     const res = await askZhihu({
@@ -416,6 +416,7 @@ export function App() {
         sessions={sessions}
         theme={activeTheme}
         progression={progression}
+        coffeePendingSessionId={pending.coffeeSessionId}
         onFeedCoffee={handleFeedCoffee}
         onOpenFull={() => togglePetMode(false)}
       />
@@ -620,8 +621,8 @@ export function App() {
               <button
                 type="submit"
                 className="primary-btn"
-                disabled={!taskInput.trim() || busyAction}
-                aria-busy={busyAction}
+                disabled={!taskInput.trim() || pending.asking}
+                aria-busy={pending.asking}
               >
                 <Send size={14} />
                 <span>{copy.dispatchAction}</span>
@@ -632,7 +633,8 @@ export function App() {
                 type="button"
                 className="ghost-btn"
                 onClick={handleSimulateError}
-                disabled={busyAction}
+                disabled={pending.sendingEvent}
+                aria-busy={pending.sendingEvent}
               >
                 <AlertTriangle size={13} />
                 <span>{copy.dispatchQuickError}</span>
@@ -663,7 +665,7 @@ export function App() {
               detailOpen={inspectorDetailOpen}
               theme={activeTheme}
               progression={progression}
-              busy={busyAction}
+              pending={pending}
               localBridge={localBridge}
               isCloudBridgeFresh={isCloudBridgeFresh}
               onSelect={(id, openDetail) => {
@@ -684,7 +686,7 @@ export function App() {
               rawThemes={rawThemes}
               activeTheme={activeTheme}
               rawActiveTheme={rawActiveTheme}
-              busy={busyAction}
+              pending={pending}
               onSwitch={switchTheme}
               onGenerate={(prompt) => createTheme({ prompt })}
               onApplyJson={(themeObj) => createTheme({ theme: themeObj })}
@@ -695,7 +697,7 @@ export function App() {
             <WorkJournal
               progression={progression}
               journal={room?.journal ?? []}
-              canResetDemo={roomId === "public-demo"}
+              canResetDemo={isDemoRoomId(roomId)}
               onResetDemo={() => interact({ action: "reset_demo" })}
             />
           )}

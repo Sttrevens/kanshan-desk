@@ -61,11 +61,71 @@ export interface PersonalFeedState {
 const SECRET_STORAGE_KEY = "kanshan_desk_zhihu_secret";
 const ROOM_STORAGE_KEY = "kanshan_desk_room_id";
 
+/** Fine-grained in-flight state so one pending action never locks unrelated buttons. */
+export interface OfficePendingState {
+  asking: boolean;
+  rescuingSessionId: string | null;
+  coffeeSessionId: string | null;
+  switchingThemeId: string | null;
+  creatingTheme: boolean;
+  sendingEvent: boolean;
+}
+
+const IDLE_PENDING: OfficePendingState = {
+  asking: false,
+  rescuingSessionId: null,
+  coffeeSessionId: null,
+  switchingThemeId: null,
+  creatingTheme: false,
+  sendingEvent: false,
+};
+
+export function isDemoRoomId(roomId: string): boolean {
+  return roomId === "public-demo" || roomId.startsWith("demo-");
+}
+
+function generateDemoRoomId(): string {
+  const bytes = new Uint8Array(4);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return `demo-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function readStoredRoomId(): string {
+  try {
+    return localStorage.getItem(ROOM_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function persistRoomId(roomId: string): void {
+  try {
+    localStorage.setItem(ROOM_STORAGE_KEY, roomId);
+  } catch {
+    // Ignore storage failures (private mode); the in-memory room still works
+  }
+}
+
 function getInitialRoomId(): string {
   const params = new URLSearchParams(window.location.search);
   const fromQuery = params.get("room")?.trim();
-  if (fromQuery) return fromQuery.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "public-demo";
-  return localStorage.getItem(ROOM_STORAGE_KEY) || "public-demo";
+  // An explicit ?room=<id> is always honored verbatim (shared links, smoke tests)
+  if (fromQuery) {
+    const cleaned = fromQuery.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "public-demo";
+    persistRoomId(cleaned);
+    return cleaned;
+  }
+  const saved = readStoredRoomId();
+  if (saved && saved !== "public-demo") return saved;
+  // No explicit room and nothing personal saved: give this visitor an isolated demo sandbox
+  // so concurrent judges never collide on the shared public-demo Durable Object.
+  const generated = generateDemoRoomId();
+  persistRoomId(generated);
+  return generated;
 }
 
 export function useOfficeRoom(lang: Lang = "zh") {
@@ -96,7 +156,8 @@ export function useOfficeRoom(lang: Lang = "zh") {
     followees: [],
     loading: false,
   });
-  const [busyAction, setBusyAction] = useState(false);
+  const [pending, setPending] = useState<OfficePendingState>(IDLE_PENDING);
+  const coffeeInFlightRef = useRef<Set<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
 
@@ -211,7 +272,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
     }
     setOAuth((prev) => ({ ...prev, authenticated: false, user: null }));
     setPersonalFeed({ collections: [], followees: [], loading: false });
-    localStorage.setItem(ROOM_STORAGE_KEY, "public-demo");
+    persistRoomId("public-demo");
     setRoomIdState("public-demo");
     const u = new URL(window.location.href);
     u.searchParams.delete("room");
@@ -269,10 +330,10 @@ export function useOfficeRoom(lang: Lang = "zh") {
 
   const setRoomId = useCallback((next: string) => {
     const cleaned = next.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "public-demo";
-    localStorage.setItem(ROOM_STORAGE_KEY, cleaned);
+    persistRoomId(cleaned);
     setRoomIdState(cleaned);
     const u = new URL(window.location.href);
-    if (cleaned === "public-demo") u.searchParams.delete("room");
+    if (isDemoRoomId(cleaned)) u.searchParams.delete("room");
     else u.searchParams.set("room", cleaned);
     window.history.replaceState({}, "", u.toString());
   }, []);
@@ -286,7 +347,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
 
   const sendEvent = useCallback(
     async (event: Partial<AgentEvent>) => {
-      setBusyAction(true);
+      setPending((prev) => ({ ...prev, sendingEvent: true }));
       try {
         const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/events`, {
           method: "POST",
@@ -297,7 +358,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
         if (resp.ok) applyPayload(data);
         else if (data.error) setNotice(data.error);
       } finally {
-        setBusyAction(false);
+        setPending((prev) => ({ ...prev, sendingEvent: false }));
       }
     },
     [roomId, authHeaders, applyPayload],
@@ -305,15 +366,34 @@ export function useOfficeRoom(lang: Lang = "zh") {
 
   const interact = useCallback(
     async (payload: Record<string, unknown>) => {
-      const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/interact`, {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify(payload),
-      });
-      const data = (await resp.json()) as RoomApiPayload & { error?: string };
-      if (resp.ok) applyPayload(data);
-      else if (data.error) setNotice(data.error);
-      return data;
+      const coffeeSessionId =
+        payload.action === "feed_coffee" && typeof payload.sessionId === "string"
+          ? payload.sessionId
+          : null;
+      // Only the same session's coffee button is locked; other sessions and actions stay free
+      if (coffeeSessionId) {
+        if (coffeeInFlightRef.current.has(coffeeSessionId)) return null;
+        coffeeInFlightRef.current.add(coffeeSessionId);
+        setPending((prev) => ({ ...prev, coffeeSessionId }));
+      }
+      try {
+        const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/interact`, {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(payload),
+        });
+        const data = (await resp.json()) as RoomApiPayload & { error?: string };
+        if (resp.ok) applyPayload(data);
+        else if (data.error) setNotice(data.error);
+        return data;
+      } finally {
+        if (coffeeSessionId) {
+          coffeeInFlightRef.current.delete(coffeeSessionId);
+          setPending((prev) =>
+            prev.coffeeSessionId === coffeeSessionId ? { ...prev, coffeeSessionId: null } : prev,
+          );
+        }
+      }
     },
     [roomId, authHeaders, applyPayload],
   );
@@ -326,7 +406,12 @@ export function useOfficeRoom(lang: Lang = "zh") {
       dispatchNewSession?: boolean;
       model?: "zhida-fast-1p5" | "zhida-thinking-1p5" | "zhida-agent";
     }) => {
-      setBusyAction(true);
+      const rescuingSessionId = opts.sessionId && !opts.dispatchNewSession ? opts.sessionId : null;
+      setPending((prev) =>
+        rescuingSessionId
+          ? { ...prev, rescuingSessionId }
+          : { ...prev, asking: true },
+      );
       setNotice(null);
       try {
         const resp = await fetch("/api/zhihu/ask", {
@@ -345,7 +430,13 @@ export function useOfficeRoom(lang: Lang = "zh") {
         setNotice(copyRef.current.noticeNetworkFail);
         return null;
       } finally {
-        setBusyAction(false);
+        setPending((prev) =>
+          rescuingSessionId
+            ? prev.rescuingSessionId === rescuingSessionId
+              ? { ...prev, rescuingSessionId: null }
+              : prev
+            : { ...prev, asking: false },
+        );
       }
     },
     [roomId, authHeaders, applyPayload],
@@ -353,7 +444,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
 
   const switchTheme = useCallback(
     async (themeId: string) => {
-      setBusyAction(true);
+      setPending((prev) => ({ ...prev, switchingThemeId: themeId }));
       try {
         const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/themes/activate`, {
           method: "POST",
@@ -366,7 +457,9 @@ export function useOfficeRoom(lang: Lang = "zh") {
       } catch {
         setNotice(copyRef.current.noticeNetworkFail);
       } finally {
-        setBusyAction(false);
+        setPending((prev) =>
+          prev.switchingThemeId === themeId ? { ...prev, switchingThemeId: null } : prev,
+        );
       }
     },
     [roomId, authHeaders, applyPayload],
@@ -374,7 +467,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
 
   const createTheme = useCallback(
     async (input: { prompt?: string; theme?: unknown }) => {
-      setBusyAction(true);
+      setPending((prev) => ({ ...prev, creatingTheme: true }));
       setNotice(null);
       try {
         const resp = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/themes`, {
@@ -395,7 +488,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
         setNotice(data.error || copyRef.current.noticeThemeInvalid);
         return false;
       } finally {
-        setBusyAction(false);
+        setPending((prev) => ({ ...prev, creatingTheme: false }));
       }
     },
     [roomId, authHeaders, applyPayload],
@@ -414,7 +507,7 @@ export function useOfficeRoom(lang: Lang = "zh") {
     loadingHot,
     oauth,
     personalFeed,
-    busyAction,
+    pending,
     notice,
     setNotice,
     fetchHot,

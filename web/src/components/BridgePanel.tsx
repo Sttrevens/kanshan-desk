@@ -245,6 +245,59 @@ export function BridgePanel({
         </div>
         {clientSecret && <div className="feedback-banner">{copy.bridgeSecretSaved}</div>}
       </div>
+
+      {localBridge.localOnline && localBridge.authenticated && localBridge.hooksStatus.length > 0 && (
+        <div className="detail-section">
+          <strong style={{ fontSize: 13 }}>{copy.bridgeHooksTitle}</strong>
+          <p className="panel-sub" style={{ fontSize: 12 }}>
+            {copy.bridgeHooksLead}
+          </p>
+          <div className="hooks-list">
+            {localBridge.hooksStatus.map((hook) => (
+              <div key={hook.tool} className="hooks-row">
+                <div className="session-row-top">
+                  <strong style={{ fontSize: 12 }}>{hook.label}</strong>
+                  <span className={`unlock-pill ${hook.installed ? "earned" : ""}`}>
+                    {!hook.detected
+                      ? copy.bridgeHooksNotDetected
+                      : hook.installed
+                        ? copy.bridgeHooksInstalled
+                        : copy.bridgeHooksNotInstalled}
+                  </span>
+                </div>
+                <div className="panel-sub" style={{ fontSize: 11.5 }}>
+                  {copy.bridgeHooksConfigLabel} <code>{hook.displayPath}</code>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="action-row">
+            <button
+              type="button"
+              className="primary-btn"
+              disabled={localBridge.hooksBusy || !localBridge.hooksStatus.some((h) => h.detected)}
+              aria-busy={localBridge.hooksBusy}
+              onClick={() => void localBridge.installLocalHooks()}
+            >
+              <span>{copy.bridgeHooksInstall}</span>
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              disabled={localBridge.hooksBusy || !localBridge.hooksStatus.some((h) => h.installed)}
+              aria-busy={localBridge.hooksBusy}
+              onClick={() => void localBridge.uninstallLocalHooks()}
+            >
+              <span>{copy.bridgeHooksUninstall}</span>
+            </button>
+          </div>
+          {localBridge.hooksFeedback && (
+            <div className="feedback-banner" style={{ fontSize: 12 }}>
+              {localBridge.hooksFeedback}
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }

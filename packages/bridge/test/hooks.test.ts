@@ -318,6 +318,124 @@ describe("authoritative lifecycle hooks (HookPresenceStore, /hooks/event, report
     }
   });
 
+  it("serves authenticated /hooks/status, /hooks/install, /hooks/uninstall with strict token + Origin and temp home isolation", async () => {
+    const fakeHome = makeTempDir("kanshan-hooks-http-home-");
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".pi", "agent"), { recursive: true });
+
+    const server = await bindLocalActionServer(0, {
+      authToken: token,
+      hooksHomeDir: fakeHome,
+    });
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const port = addr.port;
+    const goodOrigin = "https://agentpet.4dgames.space";
+    const base = `http://127.0.0.1:${port}`;
+
+    type HookStatusBody = {
+      ok?: boolean;
+      hooks?: Array<{ tool: string; label: string; displayPath: string; detected: boolean; installed: boolean }>;
+      results?: Array<{ tool: string; action: string }>;
+    };
+
+    try {
+      // Unauthenticated GET /hooks/status is rejected with 401
+      const unauth = await fetch(`${base}/hooks/status`, {
+        headers: { Origin: goodOrigin },
+      });
+      assert.equal(unauth.status, 401);
+
+      // Untrusted browser Origin is rejected with 403 even with a valid token
+      const badOrigin = await fetch(`${base}/hooks/status`, {
+        headers: { Origin: "https://evil.example.com", "X-Bridge-Token": token },
+      });
+      assert.equal(badOrigin.status, 403);
+
+      // Missing Origin header is rejected with 403
+      const noOrigin = await fetch(`${base}/hooks/status`, {
+        headers: { "X-Bridge-Token": token },
+      });
+      assert.equal(noOrigin.status, 403);
+
+      const statusResp = await fetch(`${base}/hooks/status`, {
+        headers: { Origin: goodOrigin, "X-Bridge-Token": token },
+      });
+      assert.equal(statusResp.status, 200);
+      const statusBody = (await statusResp.json()) as HookStatusBody;
+      assert.equal(statusBody.ok, true);
+      assert.equal(statusBody.hooks?.length, 3);
+      assert.ok(statusBody.hooks!.every((h) => h.displayPath.startsWith("~/")));
+      assert.ok(statusBody.hooks!.every((h) => h.detected && !h.installed));
+
+      // Invalid tool id is rejected with 400
+      const badTools = await fetch(`${base}/hooks/install`, {
+        method: "POST",
+        headers: {
+          Origin: goodOrigin,
+          "X-Bridge-Token": token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ tools: ["not-a-tool"] }),
+      });
+      assert.equal(badTools.status, 400);
+
+      const installResp = await fetch(`${base}/hooks/install`, {
+        method: "POST",
+        headers: {
+          Origin: goodOrigin,
+          "X-Bridge-Token": token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(installResp.status, 200);
+      const installBody = (await installResp.json()) as HookStatusBody;
+      assert.equal(installBody.ok, true);
+      assert.equal(installBody.results?.length, 3);
+      assert.ok(installBody.hooks!.every((h) => h.installed));
+      assert.equal(fs.existsSync(path.join(fakeHome, ".claude", "settings.json")), true);
+
+      // Unauthenticated install/uninstall are rejected
+      const unauthInstall = await fetch(`${base}/hooks/install`, {
+        method: "POST",
+        headers: { Origin: goodOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(unauthInstall.status, 401);
+      const unauthUninstall = await fetch(`${base}/hooks/uninstall`, {
+        method: "POST",
+        headers: { Origin: goodOrigin, "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(unauthUninstall.status, 401);
+
+      const uninstallResp = await fetch(`${base}/hooks/uninstall`, {
+        method: "POST",
+        headers: {
+          Origin: goodOrigin,
+          "X-Bridge-Token": token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ tools: ["claude-code"] }),
+      });
+      assert.equal(uninstallResp.status, 200);
+      const uninstallBody = (await uninstallResp.json()) as HookStatusBody;
+      assert.equal(uninstallBody.results?.length, 1);
+      const claude = uninstallBody.hooks!.find((h) => h.tool === "claude-code");
+      assert.equal(claude?.installed, false);
+      assert.equal(
+        uninstallBody.hooks!.find((h) => h.tool === "codex")?.installed,
+        true,
+      );
+    } finally {
+      server.closeAllConnections?.();
+      server.close();
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+
   it("installs and uninstalls Claude Code, Codex, and Pi hooks non-destructively while preserving existing user hooks", () => {
     const fakeHome = makeTempDir("kanshan-hooks-home-");
     const claudeDir = path.join(fakeHome, ".claude");

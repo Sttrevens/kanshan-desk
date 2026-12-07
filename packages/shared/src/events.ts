@@ -197,6 +197,57 @@ export function mapEventToState(type: AgentEventType): SessionLifecycleState {
   }
 }
 
+export const MAX_SESSIONS = 12;
+/** Cap for dispatched Zhihu task desks while preset demo desks are present, so presets never get evicted. */
+export const MAX_ZHIHU_TASK_SESSIONS_WITH_DEMO = 4;
+
+function findOldestSessionIndex(
+  sessions: KanshanSession[],
+  predicate: (s: KanshanSession) => boolean,
+): number {
+  let idx = -1;
+  for (let i = 0; i < sessions.length; i++) {
+    if (!predicate(sessions[i])) continue;
+    if (idx < 0 || sessions[i].startedAt < sessions[idx].startedAt) idx = i;
+  }
+  return idx;
+}
+
+function isDispatchedZhihuTask(s: KanshanSession): boolean {
+  return s.source === "zhihu-task" && !s.isDemo;
+}
+
+/**
+ * Trims sessions to the desk budget while protecting every `isDemo: true` preset desk:
+ * the oldest dispatched Zhihu task goes first, then the oldest non-demo session.
+ * The session created by the current event is never evicted.
+ */
+function trimSessions(next: KanshanSession[], currentSessionId: string): KanshanSession[] {
+  let result = next;
+  const evictOldest = (predicate: (s: KanshanSession) => boolean): boolean => {
+    const idx = findOldestSessionIndex(
+      result,
+      (s) => s.sessionId !== currentSessionId && predicate(s),
+    );
+    if (idx < 0) return false;
+    result = [...result.slice(0, idx), ...result.slice(idx + 1)];
+    return true;
+  };
+
+  const hasDemoPresets = result.some((s) => s.isDemo);
+  while (hasDemoPresets && result.filter(isDispatchedZhihuTask).length > MAX_ZHIHU_TASK_SESSIONS_WITH_DEMO) {
+    if (!evictOldest(isDispatchedZhihuTask)) break;
+  }
+  while (result.length > MAX_SESSIONS) {
+    if (!evictOldest(isDispatchedZhihuTask) && !evictOldest((s) => !s.isDemo)) break;
+  }
+  // Hard budget fallback: only reachable when every remaining session is a protected preset
+  if (result.length > MAX_SESSIONS) {
+    result = result.slice(result.length - MAX_SESSIONS);
+  }
+  return result;
+}
+
 export function reduceEventIntoSessions(
   sessions: KanshanSession[],
   event: AgentEvent,
@@ -276,5 +327,5 @@ export function reduceEventIntoSessions(
         : undefined,
   });
 
-  return next.slice(-12);
+  return trimSessions(next, event.sessionId);
 }

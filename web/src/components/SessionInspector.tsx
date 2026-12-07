@@ -37,6 +37,7 @@ import {
   type ManagedMessage,
   type ManagedSessionSnapshot,
 } from "../hooks/useLocalBridge.ts";
+import type { OfficePendingState } from "../hooks/useOfficeRoom.ts";
 import { localizeSourceMeta, useI18n } from "../i18n.tsx";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { NewTaskSheet } from "./NewTaskSheet.tsx";
@@ -48,7 +49,7 @@ interface SessionInspectorProps {
   detailOpen: boolean;
   theme: ThemePack;
   progression: ProgressionSummary;
-  busy: boolean;
+  pending: OfficePendingState;
   localBridge: LocalBridgeState;
   isCloudBridgeFresh: boolean;
   onSelect: (id: string, openDetail?: boolean) => void;
@@ -224,7 +225,7 @@ export function SessionInspector({
   detailOpen,
   theme,
   progression,
-  busy,
+  pending,
   localBridge,
   isCloudBridgeFresh,
   onSelect,
@@ -955,7 +956,8 @@ export function SessionInspector({
               type="button"
               className="primary-btn"
               onClick={() => onFeedCoffee(selected)}
-              disabled={busy}
+              disabled={pending.coffeeSessionId === selected.sessionId}
+              aria-busy={pending.coffeeSessionId === selected.sessionId}
             >
               <Coffee size={14} />
               <span>
@@ -973,8 +975,8 @@ export function SessionInspector({
               type="button"
               className="ghost-btn"
               onClick={() => onRescue(selected)}
-              disabled={busy}
-              aria-busy={busy}
+              disabled={pending.rescuingSessionId === selected.sessionId}
+              aria-busy={pending.rescuingSessionId === selected.sessionId}
             >
               <Search size={14} />
               <span>{copy.inspectorRescue}</span>

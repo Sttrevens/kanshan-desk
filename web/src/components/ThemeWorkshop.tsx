@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
 import type { ThemePack } from "../../../packages/shared/src/index.ts";
+import type { OfficePendingState } from "../hooks/useOfficeRoom.ts";
 import { getMcpWorkflowSteps, useI18n } from "../i18n.tsx";
 
 interface ThemeWorkshopProps {
@@ -9,7 +10,7 @@ interface ThemeWorkshopProps {
   rawThemes?: ThemePack[];
   activeTheme: ThemePack;
   rawActiveTheme?: ThemePack;
-  busy: boolean;
+  pending: OfficePendingState;
   onSwitch: (themeId: string) => void;
   onGenerate: (prompt: string) => Promise<boolean>;
   onApplyJson: (themeObj: unknown) => Promise<boolean>;
@@ -21,7 +22,7 @@ export function ThemeWorkshop({
   rawThemes,
   activeTheme,
   rawActiveTheme,
-  busy,
+  pending,
   onSwitch,
   onGenerate,
   onApplyJson,
@@ -57,7 +58,7 @@ export function ThemeWorkshop({
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim() || busy) return;
+    if (!prompt.trim() || pending.creatingTheme) return;
     const ok = await onGenerate(prompt.trim());
     if (ok) setPrompt("");
   };
@@ -113,7 +114,8 @@ export function ThemeWorkshop({
               <button
                 type="button"
                 className={isActive ? "ghost-btn" : "primary-btn"}
-                disabled={isActive || busy}
+                disabled={isActive || pending.switchingThemeId === t.id}
+                aria-busy={pending.switchingThemeId === t.id}
                 onClick={() => {
                   onSwitch(t.id);
                   setJsonDraft(JSON.stringify(resolveCanonicalTheme(t.id, t), null, 2));
@@ -141,8 +143,8 @@ export function ThemeWorkshop({
           <button
             type="submit"
             className="primary-btn"
-            disabled={!prompt.trim() || busy}
-            aria-busy={busy}
+            disabled={!prompt.trim() || pending.creatingTheme}
+            aria-busy={pending.creatingTheme}
           >
             <Sparkles size={14} />
             <span>{copy.workshopGenerateAction}</span>
@@ -150,7 +152,8 @@ export function ThemeWorkshop({
           <button
             type="button"
             className="ghost-btn"
-            disabled={busy}
+            disabled={pending.creatingTheme}
+            aria-busy={pending.creatingTheme}
             onClick={() => onGenerate(copy.workshopQuickRamenPrompt)}
           >
             {copy.workshopQuickRamen}
@@ -158,7 +161,8 @@ export function ThemeWorkshop({
           <button
             type="button"
             className="ghost-btn"
-            disabled={busy}
+            disabled={pending.creatingTheme}
+            aria-busy={pending.creatingTheme}
             onClick={() => onGenerate(copy.workshopQuickStarshipPrompt)}
           >
             {copy.workshopQuickStarship}
@@ -216,7 +220,8 @@ export function ThemeWorkshop({
               type="button"
               className="primary-btn"
               onClick={handleApplyJson}
-              disabled={busy}
+              disabled={pending.creatingTheme}
+              aria-busy={pending.creatingTheme}
             >
               {copy.workshopJsonApplyAction}
             </button>

@@ -13,6 +13,8 @@ interface PetViewProps {
   sessions: KanshanSession[];
   theme: ThemePack;
   progression: ProgressionSummary;
+  /** Session whose coffee request is currently in flight; only that session's button locks. */
+  coffeePendingSessionId?: string | null;
   onFeedCoffee: (s: KanshanSession) => void;
   onOpenFull: () => void;
 }
@@ -31,6 +33,7 @@ export function PetView({
   sessions,
   theme,
   progression,
+  coffeePendingSessionId = null,
   onFeedCoffee,
   onOpenFull,
 }: PetViewProps) {
@@ -120,6 +123,8 @@ export function PetView({
                   type="button"
                   className="primary-btn"
                   onClick={() => onFeedCoffee(focus)}
+                  disabled={coffeePendingSessionId === focus.sessionId}
+                  aria-busy={coffeePendingSessionId === focus.sessionId}
                 >
                   <Coffee size={14} />
                   <span>{theme.character.breakItemLabel}</span>

@@ -456,7 +456,10 @@ export class OfficeRoom {
       }));
 
       const hasRealSessions = this.room!.sessions.some((s) => !s.isDemo);
-      if (merged.length > 0 || this.room!.roomId !== "public-demo" || hasRealSessions) {
+      // Keep the seeded preset demo desks until a bridge actually reports sessions (or the room already holds real ones).
+      // This generalizes the former `public-demo`-only guard so per-visitor `demo-<hex>` sandboxes behave the same way
+      // while still accepting an attached bridge.
+      if (merged.length > 0 || hasRealSessions) {
         this.room!.sessions = merged;
       }
       this.room!.bridgeConnectedAt = Date.now();

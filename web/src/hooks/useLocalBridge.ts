@@ -191,6 +191,17 @@ export interface WorkspaceOption {
   name: string;
 }
 
+/** Runtime-reported hook tool status from the local bridge (`GET /hooks/status`). */
+export interface LocalHookToolStatus {
+  tool: string;
+  label: string;
+  configPath: string;
+  displayPath: string;
+  detected: boolean;
+  installed: boolean;
+  events?: string[];
+}
+
 export interface LocalBridgeState {
   localOnline: boolean;
   authRequired: boolean;
@@ -205,6 +216,12 @@ export interface LocalBridgeState {
   localTargets: Record<string, LocalBridgeTarget>;
   managedSessions: Record<string, ManagedSessionSnapshot>;
   pendingApprovals: PendingApproval[];
+  hooksStatus: LocalHookToolStatus[];
+  hooksBusy: boolean;
+  hooksFeedback: string | null;
+  refreshHooksStatus: () => Promise<void>;
+  installLocalHooks: (tools?: string[]) => Promise<boolean>;
+  uninstallLocalHooks: (tools?: string[]) => Promise<boolean>;
   ensureLocalToken: () => string;
   saveToken: (token: string) => boolean;
   savePort: (port: number) => void;
@@ -447,6 +464,9 @@ export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [localTargets, setLocalTargets] = useState<Record<string, LocalBridgeTarget>>({});
   const [managedSessions, setManagedSessions] = useState<Record<string, ManagedSessionSnapshot>>({});
+  const [hooksStatus, setHooksStatus] = useState<LocalHookToolStatus[]>([]);
+  const [hooksBusy, setHooksBusy] = useState(false);
+  const [hooksFeedback, setHooksFeedback] = useState<string | null>(null);
   const pendingApprovals = useMemo<PendingApproval[]>(() => {
     const list: PendingApproval[] = [];
     for (const s of Object.values(managedSessions)) {
@@ -498,6 +518,8 @@ export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
       setManagedSessions({});
       setWorkspaces([]);
       setLocalTargets({});
+      setHooksStatus([]);
+      setHooksFeedback(null);
       try {
         window.localStorage.removeItem(TOKEN_STORAGE_KEY);
       } catch {
@@ -520,6 +542,8 @@ export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
       setLocalTargets({});
       setManagedSessions({});
       setWorkspaces([]);
+      setHooksStatus([]);
+      setHooksFeedback(null);
     }
     tokenRef.current = trimmed;
     setBridgeToken(trimmed);
@@ -545,6 +569,8 @@ export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
     setManagedSessions({});
     setWorkspaces([]);
     setLocalTargets({});
+    setHooksStatus([]);
+    setHooksFeedback(null);
     try {
       window.localStorage.setItem(PORT_STORAGE_KEY, String(valid));
     } catch {
@@ -797,6 +823,84 @@ export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
       controller.abort();
     };
   }, [localOnline, authenticated, controlCapable, bridgeToken, bridgePort, refreshWorkspaces, canCommitForEpoch]);
+
+  const refreshHooksStatus = useCallback(async () => {
+    const reqEpoch = privateEpochRef.current;
+    try {
+      const resp = await loopbackFetch(`${urlRef.current}/hooks/status`, {
+        headers: buildHeaders(),
+      });
+      if (!resp.ok || !canCommitForEpoch(reqEpoch)) return;
+      const data = (await resp.json()) as { ok?: boolean; hooks?: LocalHookToolStatus[] };
+      if (data.ok && Array.isArray(data.hooks) && canCommitForEpoch(reqEpoch)) {
+        setHooksStatus(data.hooks);
+      }
+    } catch {
+      // ignore
+    }
+  }, [buildHeaders, canCommitForEpoch]);
+
+  const runHooksMutation = useCallback(
+    async (path: "/hooks/install" | "/hooks/uninstall", tools?: string[]) => {
+      if (!authedRef.current || !isValidBridgeToken(tokenRef.current)) {
+        setHooksFeedback(copyRef.current.bridgePairNeeded);
+        return false;
+      }
+      const reqEpoch = privateEpochRef.current;
+      setHooksBusy(true);
+      setHooksFeedback(null);
+      try {
+        const resp = await loopbackFetch(`${urlRef.current}${path}`, {
+          method: "POST",
+          headers: buildHeaders(true),
+          body: JSON.stringify(tools && tools.length > 0 ? { tools } : {}),
+        });
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          hooks?: LocalHookToolStatus[];
+          message?: string;
+        } | null;
+        if (!canCommitForEpoch(reqEpoch)) return false;
+        if (resp.ok && data?.ok) {
+          if (Array.isArray(data.hooks)) setHooksStatus(data.hooks);
+          setHooksFeedback(
+            path === "/hooks/install"
+              ? copyRef.current.bridgeHooksFeedbackInstalled
+              : copyRef.current.bridgeHooksFeedbackUninstalled,
+          );
+          return true;
+        }
+        setHooksFeedback(data?.message || copyRef.current.bridgeHooksFeedbackFailed);
+        return false;
+      } catch {
+        setHooksFeedback(copyRef.current.bridgeHooksFeedbackFailed);
+        return false;
+      } finally {
+        setHooksBusy(false);
+      }
+    },
+    [buildHeaders, canCommitForEpoch],
+  );
+
+  const installLocalHooks = useCallback(
+    (tools?: string[]) => runHooksMutation("/hooks/install", tools),
+    [runHooksMutation],
+  );
+
+  const uninstallLocalHooks = useCallback(
+    (tools?: string[]) => runHooksMutation("/hooks/uninstall", tools),
+    [runHooksMutation],
+  );
+
+  // Hook status is private pairing state: clear it on disconnect or pairing switch, refetch once paired
+  useEffect(() => {
+    if (!localOnline || !authenticated || !isValidBridgeToken(bridgeToken)) {
+      setHooksStatus([]);
+      setHooksFeedback(null);
+      return;
+    }
+    void refreshHooksStatus();
+  }, [localOnline, authenticated, bridgeToken, bridgePort, refreshHooksStatus]);
 
   const triggerLocalAction = useCallback(
     async (
@@ -1099,6 +1203,12 @@ export function useLocalBridge(lang: Lang = "zh"): LocalBridgeState {
     localTargets,
     managedSessions,
     pendingApprovals,
+    hooksStatus,
+    hooksBusy,
+    hooksFeedback,
+    refreshHooksStatus,
+    installLocalHooks,
+    uninstallLocalHooks,
     ensureLocalToken,
     saveToken,
     savePort,
